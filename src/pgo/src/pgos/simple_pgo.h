@@ -11,7 +11,6 @@
 #include <gtsam/slam/PriorFactor.h>
 #include <gtsam/slam/BetweenFactor.h>
 #include <gtsam/nonlinear/NonlinearFactorGraph.h>
-#include <fstream>
 #include <string>
 
 struct KeyPoseWithCloud
@@ -23,6 +22,7 @@ struct KeyPoseWithCloud
     double time;
     CloudType::Ptr body_cloud;
 };
+
 struct LoopPair
 {
     size_t source_id;
@@ -30,19 +30,23 @@ struct LoopPair
     M3D r_offset;
     V3D t_offset;
     double score;
+    bool has_covariance = false;
+    Eigen::Matrix<double, 6, 6> covariance = Eigen::Matrix<double, 6, 6>::Zero();
 };
 
 struct Config
 {
-    double key_pose_delta_deg = 10;
-    double key_pose_delta_trans = 1.0;
-    double loop_search_radius = 1.0;
+    double key_pose_delta_deg = 10.0;
+    double key_pose_delta_trans = 0.5;
+    double loop_search_radius = 3.0;
     double loop_time_tresh = 60.0;
     double loop_score_tresh = 0.15;
     int loop_submap_half_range = 5;
     double submap_resolution = 0.1;
-    double min_loop_detect_duration = 10.0;
-    bool loop_view_gate_enabled = false;
+    double min_loop_detect_duration = 5.0;
+    bool loop_retry_candidates = true;
+    std::string loop_direction_mode = "weak100";
+    bool loop_view_gate_enabled = true;
     double loop_view_min_fraction = 0.5;
     double loop_view_max_axis_angle_deg = 90.0;
     double view_horizontal_fov_deg = 140.0;
@@ -62,18 +66,6 @@ struct ViewGateResult
     double fraction = 0.0, axis_angle_deg = 0.0;
 };
 
-struct PairRegistrationResult
-{
-    ViewGateResult view;
-    bool radius_pass = false, time_pass = false;
-    bool icp_attempted = false, converged = false, score_pass = false, accepted = false;
-    double distance_m = 0, time_gap_s = 0, fitness = -1;
-    double source_center_shift_m = 0, rotation_deg = 0;
-    size_t source_points = 0, target_points = 0;
-    M4F delta = M4F::Identity();
-    LoopPair measurement;
-};
-
 class SimplePGO
 {
 public:
@@ -83,7 +75,7 @@ public:
 
     bool addKeyPose(const CloudWithPose &cloud_with_pose);
 
-    bool hasLoop(){return m_cache_pairs.size() > 0;}
+    bool hasLoop() const { return !m_cache_pairs.empty(); }
 
     void searchForLoopPairs();
 
@@ -96,21 +88,13 @@ public:
     std::vector<KeyPoseWithCloud> &keyPoses() { return m_key_poses; }
     const std::vector<LoopPair> &pendingPairs() const { return m_cache_pairs; }
     const Config &config() const { return m_config; }
-    void addFrozenLoop(const LoopPair &pair);
-    PairRegistrationResult probePair(size_t source_idx, size_t target_idx);
 
-    M3D offsetR() { return m_r_offset; }
-    V3D offsetT() { return m_t_offset; }
+    M3D offsetR() const { return m_r_offset; }
+    V3D offsetT() const { return m_t_offset; }
 
 private:
-    ViewGateResult evaluateViewPair(size_t source_idx, int target_idx) const;
-    void auditView(const char *stage, int target_idx, const ViewGateResult &view,
-                   bool converged = false, double fitness = -1., const M4F *delta = nullptr,
-                   size_t icp_source_points = 0, size_t icp_target_points = 0);
-    void saveViewSnapshot(const char *stage, size_t loop_index) const;
-    std::ofstream m_view_audit;
-    std::string m_view_audit_path;
     Config m_config;
+    bool m_use_directional_cov = true;
     std::vector<KeyPoseWithCloud> m_key_poses;
     std::vector<std::pair<size_t, size_t>> m_history_pairs;
     std::vector<LoopPair> m_cache_pairs;

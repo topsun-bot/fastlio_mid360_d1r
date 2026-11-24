@@ -34,3 +34,7 @@ t_il: [0.0, 0.0, 0.0]
 lidar_cov_inv: 1000.0
 # Seyond driver publishes SI acceleration (m/s^2).
 imu_acc_scale: 1.0
+
+# Observation sampling for IESKF updates (all / uniform / normal / geometry).
+sample_mode: normal
+sample_budget: 1500

@@ -4,7 +4,6 @@
 #include <memory>
 #include <iostream>
 #include <chrono>
-// #include <filesystem>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -122,6 +121,10 @@ public:
         m_builder_config.t_il << t_il_vec[0], t_il_vec[1], t_il_vec[2];
         m_builder_config.r_il << r_il_vec[0], r_il_vec[1], r_il_vec[2], r_il_vec[3], r_il_vec[4], r_il_vec[5], r_il_vec[6], r_il_vec[7], r_il_vec[8];
         m_builder_config.lidar_cov_inv = config["lidar_cov_inv"].as<double>();
+        m_builder_config.sample_mode = config["sample_mode"].as<std::string>("normal");
+        m_builder_config.sample_budget = config["sample_budget"].as<int>(1500);
+        RCLCPP_INFO(this->get_logger(), "Observation sampling: mode=%s budget=%d",
+                    m_builder_config.sample_mode.c_str(), m_builder_config.sample_budget);
     }
 
     void imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)

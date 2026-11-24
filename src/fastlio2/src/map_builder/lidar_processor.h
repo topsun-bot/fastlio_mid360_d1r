@@ -2,6 +2,7 @@
 #include "commons.h"
 #include "ieskf.h"
 #include "ikd_Tree.h"
+#include "observation_sampling.h"
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/common/transforms.h>
 
@@ -31,26 +32,17 @@ public:
     M3D r_wl() { return m_kf->x().r_wi * m_kf->x().r_il; }
     V3D t_wl() { return m_kf->x().t_wi + m_kf->x().r_wi * m_kf->x().t_il; }
 
-    // Experiment-only frame-boundary APIs; exclude all foreground processing.
-    // Input coordinates are already in the replacement world/map frame.
-    void replaceCloudMap(CloudType::Ptr replacement, bool downsample = true);
-    CloudType::Ptr exportCloud();
-    void snapshotCloudMap(PointVec &points, int &tree_size, int &invalid_points)
-    {
-        m_ikdtree->snapshotValidPoints(points, tree_size, invalid_points);
-    }
-
 private:
     Config m_config;
+    lidar_observation_sampling::Mode m_sample_mode = lidar_observation_sampling::Mode::Normal;
+    std::size_t m_sample_budget = 1500;
     LocalMap m_local_map;
     std::shared_ptr<IESKF> m_kf;
     std::shared_ptr<KD_TREE<PointType>> m_ikdtree;
-    CloudType::Ptr m_cloud_lidar;
     CloudType::Ptr m_cloud_down_lidar;
     CloudType::Ptr m_cloud_down_world;
     std::vector<unsigned char> m_point_selected_flag; // independent bytes for OpenMP writers
-    // Observation-only sampling; never used by incrCloudMap or its audit flags.
-    std::vector<unsigned char> m_loss_sampling_mask;
+    std::vector<unsigned char> m_loss_sampling_mask;  // observation-only mask; never used by incrCloudMap
     CloudType::Ptr m_norm_vec;
     CloudType::Ptr m_effect_cloud_lidar;
     CloudType::Ptr m_effect_norm_vec;

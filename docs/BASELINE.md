@@ -9,16 +9,10 @@
 - **回环平移协方差**：从 ICP 对齐后的局部点面支持构造平移几何矩阵 `Htt`。特征值小于最大特征值 0.1 倍的方向，信息权重乘 0.01，等价于方差乘 100；旋转块和旋转—平移交叉块沿用原模型。
 - **PGO**：起点先验、相邻里程计边和已接受回环边输入 iSAM2；不向 LIO 反馈状态，不重建前端增量树。
 
-运行入口显式设置：
+算法开关通过 YAML 配置并默认启用（代码内默认构造值与 YAML 一致，不再依赖环境变量或外部审计路径）：
 
-```bash
-LIO_SAMPLE_MODE=normal
-LIO_SAMPLE_BUDGET=1500
-PGO_RETRY_CANDIDATES=1
-PGO_DIRECTION_MODE=weak100
-```
-
-`PGO_DIRECTION_MODE=weak100` 要求可写的 `PGO_DIRECTION_AUDIT_PATH`。`ros2 launch pgo mapping.launch.py` 在该变量未设置时，把审计文件写到当前目录的 `mapping_runs/launch_default/direction_audit.jsonl`。`scripts/run_mapping.sh` 会为每次运行创建独立目录并改指向那里。
+- `src/fastlio2/config/lio.yaml`：`sample_mode: normal`、`sample_budget: 1500`
+- `src/pgo/config/pgo.yaml`：`loop_retry_candidates: true`、`loop_direction_mode: weak100`
 
 ## 已验证结果
 
@@ -30,6 +24,6 @@ PGO_DIRECTION_MODE=weak100
 
 - 保留 ROS2 的 `interface`、`fastlio2`、`pgo` 三个必要包。
 - LIO 节点采用 D1R 原始 `/iv_points` PointCloud2 和 `/iv_imu` 输入。
-- 算法核心文件保持 2026-10-28 接受版本的 SHA256；配置只调整 ROS 话题与坐标帧，算法参数采用该版本的值。
+- 已移除实验期诊断审计与离线反馈/消融钩子；算法核心数学逻辑与参数保持 2026-10-28 接受版本一致，算法开关默认启用并通过 YAML 配置。
 - 不包含 bag、PCD、地图、checkpoints、实验结果、预编译库、Docker 镜像、厂商 SDK、HBA、localizer、GLIM 或后续优化实验。
 - 原生 Python 回放使用的预编译 `libweak100_live.so` 不在本库中；本库提供 ROS2 源码构建路径，不宣称可从历史对象逐字节重建该预编译库。

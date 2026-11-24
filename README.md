@@ -46,15 +46,14 @@ source install/setup.bash
 
 ## 使用
 
-启动入口是 `ros2 launch pgo mapping.launch.py`。它同时拉起 LIO 和 PGO，并在节点起来前写入下表。调用前已经导出的同名变量不会被改掉。
+启动入口是 `ros2 launch pgo mapping.launch.py`，同时拉起 LIO 和 PGO。核心算法开关在配置文件中设置，默认开启 `normal1500` 与 `weak100`：
 
-| 变量 | 缺省 |
-|---|---|
-| `LIO_SAMPLE_MODE` | `normal` |
-| `LIO_SAMPLE_BUDGET` | `1500` |
-| `PGO_RETRY_CANDIDATES` | `1` |
-| `PGO_DIRECTION_MODE` | `weak100` |
-| `PGO_DIRECTION_AUDIT_PATH` | `./mapping_runs/launch_default/direction_audit.jsonl` |
+| 配置文件 | 参数 | 默认值 | 说明 |
+|---|---|---|---|
+| `src/fastlio2/config/lio.yaml` | `sample_mode` | `normal` | 观测采样模式：`normal` / `all` / `uniform` / `geometry` |
+| `src/fastlio2/config/lio.yaml` | `sample_budget` | `1500` | 每次 IESKF 迭代的最大观测点数 |
+| `src/pgo/config/pgo.yaml` | `loop_retry_candidates` | `true` | 回环候选 ICP 失败后继续尝试后续候选 |
+| `src/pgo/config/pgo.yaml` | `loop_direction_mode` | `weak100` | 回环平移协方差模式：`weak100` / `score` |
 
 D1-R 驱动需要发布 `/iv_points`（`sensor_msgs/PointCloud2`，带逐点时间）和 `/iv_imu`（线加速度 m/s²，角速度 rad/s）。点云订阅默认 `lidar_reliable: true`，与当前驱动和示例 bag 的 reliable 发布端一致。发布端是 best-effort 时，把 `src/fastlio2/config/lio.yaml` 里的该项改成 `false`。`t_il = [0, 0, 0]` 是壳内杆臂的零初值，厂家手册没有给出这个距离。
 
@@ -99,7 +98,7 @@ bash examples/run_example.sh /absolute/path/to/d1r_weak100_indoor_65s
 
 ### 单独的输出目录
 
-直接 launch 时，方向审计写在当前目录的 `mapping_runs/launch_default/direction_audit.jsonl`。要按次分目录，并额外记录视野门，用启动脚本。它会建立 `mapping_runs/<时间戳>/`，再启动同一个 launch 文件。
+需要按次分目录保存 ROS 日志并固定线程数时，可使用启动脚本。它会建立 `mapping_runs/<时间戳>/ros_logs`，再启动同一个 launch 文件。
 
 ```bash
 bash scripts/run_mapping.sh

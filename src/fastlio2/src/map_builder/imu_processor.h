@@ -11,10 +11,6 @@ public:
 
     void undistort(SyncPackage &package);
 
-    // Experiment-only: call between completed scans, never during undistort().
-    // Raw IMU and gyro/bias quantities remain in the IMU frame.
-    void reframeWorld(const M3D &rotation);
-
 private:
     Config m_config;
     std::shared_ptr<IESKF> m_kf;

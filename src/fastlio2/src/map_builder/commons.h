@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <Eigen/Eigen>
 #include <pcl/point_types.h>
 #include <pcl/point_cloud.h>
@@ -52,6 +53,8 @@ struct Config
     V3D t_il = V3D::Zero();
 
     double lidar_cov_inv = 1000.0;
+    std::string sample_mode = "normal";
+    int sample_budget = 1500;
 };
 
 struct IMUData

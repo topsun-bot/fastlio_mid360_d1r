@@ -9,18 +9,10 @@
 #include <algorithm>
 #include <memory.h>
 #include <pcl/point_types.h>
-#include <stdexcept>
-#include <cerrno>
 
 #define EPSS 1e-6
 #define Minimal_Unbalanced_Tree_Size 10
-#ifdef FEEDBACK_SYNC_TREE
-// Experimental replay only: take the existing synchronous rebuild path for all
-// attainable tree sizes. It eliminates wall-clock-dependent rebuild scheduling.
-#define Multi_Thread_Rebuild_Point_Num 2147483647
-#else
 #define Multi_Thread_Rebuild_Point_Num 1500
-#endif
 #define DOWNSAMPLE_SWITCH true
 #define ForceRebuildPercentage 0.2
 #define Q_LEN 1000000
@@ -342,59 +334,6 @@ public:
     void Delete_Points(PointVector &PointToDel);
     int Delete_Point_Boxes(vector<BoxPointType> &BoxPoints);
     void flatten(KD_TREE_NODE *root, PointVector &Storage, delete_point_storage_set storage_type);
-    // Passive snapshot only: caller must exclude all foreground tree operations
-    // (the LIO service shares the default mutually-exclusive callback group).
-    // Adding an inline, non-virtual method does not change the tree's layout.
-    void snapshotValidPoints(PointVector &storage, int &tree_size, int &invalid_points,
-                             double timeout_seconds = 10.0)
-    {
-        struct TryLock
-        {
-            pthread_mutex_t *mutex;
-            bool locked;
-            explicit TryLock(pthread_mutex_t *value) : mutex(value), locked(false)
-            {
-                const int result = pthread_mutex_trylock(value);
-                if (result != 0 && result != EBUSY) throw std::runtime_error("ikd-tree snapshot mutex failure");
-                locked = result == 0;
-            }
-            ~TryLock() { if (locked) pthread_mutex_unlock(mutex); }
-        };
-        const auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::duration<double>(timeout_seconds);
-        while (std::chrono::steady_clock::now() < deadline)
-        {
-            {
-                // Same order as multi_thread_rebuild(). It holds rebuild_ptr
-                // until replacement AND disposal of the old subtree complete.
-                TryLock rebuild_lock(&rebuild_ptr_mutex_lock);
-                if (rebuild_lock.locked && Rebuild_Ptr == nullptr)
-                {
-                    TryLock working_lock(&working_flag_mutex);
-                    if (working_lock.locked)
-                    {
-                        if (!Root_Node) throw std::runtime_error("No initialized ikd-tree");
-                        tree_size = Root_Node->TreeSize;
-                        invalid_points = Root_Node->invalid_point_num;
-                        const int valid_points = tree_size - invalid_points;
-                        if (valid_points <= 0) throw std::runtime_error("No valid ikd-tree points");
-                        storage.clear();
-                        storage.reserve(static_cast<std::size_t>(valid_points));
-                        flatten(Root_Node, storage, NOT_RECORD);
-                        if (storage.size() != static_cast<std::size_t>(valid_points) ||
-                            Root_Node->TreeSize != tree_size || Root_Node->invalid_point_num != invalid_points)
-                            throw std::runtime_error("ikd-tree snapshot count mismatch");
-                        return;
-                    }
-                }
-                // A non-null Rebuild_Ptr can be queued but not started. Release
-                // the lock so the worker can finish before calling flatten:
-                // Push_Down during a pending rebuild can lock working_flag_mutex.
-            }
-            usleep(1000);
-        }
-        throw std::runtime_error("Timed out waiting for a quiescent ikd-tree snapshot");
-    }
     void acquire_removed_points(PointVector &removed_points);
     BoxPointType tree_range();
     PointVector PCL_Storage;

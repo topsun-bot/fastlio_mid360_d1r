@@ -1,5 +1,5 @@
 #pragma once
-// Experiment-only observation selection. No point/map ownership or filtering.
+// Deterministic observation selection for IESKF point-to-plane updates.
 #include <Eigen/Core>
 #include <Eigen/Eigenvalues>
 #include <algorithm>
@@ -28,7 +28,7 @@ inline Mode parseMode(const std::string &s)
     if (s == "uniform") return Mode::Uniform;
     if (s == "normal") return Mode::Normal;
     if (s == "geometry") return Mode::Geometry;
-    throw std::runtime_error("LIO_SAMPLE_MODE must be all/uniform/normal/geometry");
+    throw std::runtime_error("sample_mode must be all/uniform/normal/geometry");
 }
 struct Candidate
 {
@@ -134,15 +134,17 @@ inline M6 information(const std::vector<Candidate> &c,
 inline std::vector<std::size_t> select(const std::vector<Candidate> &c,
                                      Mode mode, std::size_t budget)
 {
-    if (!budget) throw std::runtime_error("LIO_SAMPLE_BUDGET must be positive");
+    if (!budget) throw std::runtime_error("sample_budget must be positive");
     std::vector<std::size_t> all(c.size());
     std::iota(all.begin(), all.end(), 0);
     if (mode == Mode::All || c.size() <= budget) return all;
-    const auto spatial = spatialOrder(c, all);
     std::vector<std::size_t> chosen;
     chosen.reserve(budget);
     if (mode == Mode::Uniform)
+    {
+        const auto spatial = spatialOrder(c, all);
         chosen.assign(spatial.begin(), spatial.begin()+budget);
+    }
     else if (mode == Mode::Normal)
     {
         std::array<std::vector<std::size_t>, NORMAL_BINS> buckets;
@@ -157,6 +159,7 @@ inline std::vector<std::size_t> select(const std::vector<Candidate> &c,
     }
     else
     {
+        const auto spatial = spatialOrder(c, all);
         // Gelfand-inspired eigen-direction balancing, not a reproduction of
         // the original paper. One eigensolve and six sorts per IEKF iteration.
         Eigen::SelfAdjointEigenSolver<M6> eig(information(c, all));

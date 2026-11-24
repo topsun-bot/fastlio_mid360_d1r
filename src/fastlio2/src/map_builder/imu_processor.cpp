@@ -13,14 +13,6 @@ IMUProcessor::IMUProcessor(Config &config, std::shared_ptr<IESKF> kf) : m_config
     m_poses_cache.clear();
 }
 
-void IMUProcessor::reframeWorld(const M3D &rotation)
-{
-    m_last_acc = rotation * m_last_acc;
-    // The last scan has completed. undistort() rebuilds this cache using the
-    // corrected filter state; retaining its old world poses would be misleading.
-    m_poses_cache.clear();
-}
-
 bool IMUProcessor::initialize(SyncPackage &package)
 {
     m_imu_cache.insert(m_imu_cache.end(), package.imus.begin(), package.imus.end());

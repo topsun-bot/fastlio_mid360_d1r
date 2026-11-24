@@ -15,18 +15,8 @@ public:
     MapBuilder(Config &config, std::shared_ptr<IESKF> kf);
 
     void process(SyncPackage &package);
-    BuilderStatus status() { return m_status; }    
-    std::shared_ptr<LidarProcessor> lidar_processor(){return m_lidar_processor;}
-
-    // Experiment-only. Call after process() has completed and before the next
-    // process(). R,t are the LEFT world correction at the current scan time.
-    // A supplied replacement is in corrected world coordinates, not body frame.
-    // transformExisting instead rigidly reexpresses the native tree (gauge arm).
-    void applyFeedback(const M3D &rotation, const V3D &translation,
-                       CloudType::Ptr replacement = nullptr, bool transformExisting = false);
-    void replaceMap(CloudType::Ptr replacement);
-    void applyMapOnly(CloudType::Ptr replacement) { replaceMap(replacement); }
-    CloudType::Ptr exportCloud() { return m_lidar_processor->exportCloud(); }
+    BuilderStatus status() { return m_status; }
+    std::shared_ptr<LidarProcessor> lidar_processor() { return m_lidar_processor; }
 
 private:
     Config m_config;

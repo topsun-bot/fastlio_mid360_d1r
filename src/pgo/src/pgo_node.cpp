@@ -12,11 +12,12 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include <queue>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include "pgos/commons.h"
 #include "pgos/simple_pgo.h"
 #include "interface/srv/save_maps.hpp"
 #include <pcl/io/io.h>
-#include <fstream>
 #include <yaml-cpp/yaml.h>
 
 using namespace std::chrono_literals;
@@ -43,42 +44,18 @@ public:
     {
         RCLCPP_INFO(this->get_logger(), "PGO node started");
         loadParameters();
-        audit_path = this->declare_parameter<std::string>("audit_path", "");
         m_pgo = std::make_shared<SimplePGO>(m_pgo_config);
-        rclcpp::QoS qos = rclcpp::QoS(200);
+        rclcpp::QoS qos = rclcpp::QoS(1000);
         m_cloud_sub.subscribe(this, m_node_config.cloud_topic, qos.get_rmw_qos_profile());
         m_odom_sub.subscribe(this, m_node_config.odom_topic, qos.get_rmw_qos_profile());
         m_loop_marker_pub = this->create_publisher<visualization_msgs::msg::MarkerArray>("/pgo/loop_markers", 10000);
         m_tf_broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(*this);
-        m_sync = std::make_shared<message_filters::Synchronizer<message_filters::sync_policies::ExactTime<sensor_msgs::msg::PointCloud2, nav_msgs::msg::Odometry>>>(message_filters::sync_policies::ExactTime<sensor_msgs::msg::PointCloud2, nav_msgs::msg::Odometry>(200), m_cloud_sub, m_odom_sub);
-        m_cloud_sub.registerCallback([this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr &m) {
-            ++audit_cloud; audit_cloud_time=m->header.stamp.sec+m->header.stamp.nanosec*1e-9;
-        });
-        m_odom_sub.registerCallback([this](const nav_msgs::msg::Odometry::ConstSharedPtr &m) {
-            ++audit_odom; audit_odom_time=m->header.stamp.sec+m->header.stamp.nanosec*1e-9;
-        });
-        audit_timer=this->create_wall_timer(5s,[this]() {
-            writeAudit();
-            RCLCPP_INFO(this->get_logger(), "AUDIT cloud=%lu odom=%lu sync=%lu timer=%lu queued=%zu cloud_time=%.9f odom_time=%.9f sync_time=%.9f keyframes=%zu",
-                audit_cloud,audit_odom,audit_sync,audit_timer_calls,m_state.cloud_buffer.size(),audit_cloud_time,audit_odom_time,audit_sync_time,m_pgo->keyPoses().size());
-        });
+        m_sync = std::make_shared<message_filters::Synchronizer<message_filters::sync_policies::ExactTime<sensor_msgs::msg::PointCloud2, nav_msgs::msg::Odometry>>>(
+            message_filters::sync_policies::ExactTime<sensor_msgs::msg::PointCloud2, nav_msgs::msg::Odometry>(1000),
+            m_cloud_sub, m_odom_sub);
         m_sync->registerCallback(std::bind(&PGONode::syncCB, this, std::placeholders::_1, std::placeholders::_2));
         m_timer = this->create_wall_timer(50ms, std::bind(&PGONode::timerCB, this));
         m_save_map_srv = this->create_service<interface::srv::SaveMaps>("/pgo/save_maps", std::bind(&PGONode::saveMapsCB, this, std::placeholders::_1, std::placeholders::_2));
-    }
-
-    ~PGONode() { writeAudit(); }
-    void writeAudit() {
-        if (audit_path.empty()) return;
-        std::ofstream f(audit_path + ".tmp"); f.precision(17);
-        f << "{\"cloud_received\":" << audit_cloud
-          << ",\"odom_received\":" << audit_odom
-          << ",\"pairs_synced\":" << audit_sync
-          << ",\"pairs_processed\":" << audit_processed
-          << ",\"pending_pairs\":" << m_state.cloud_buffer.size()
-          << ",\"keyframes\":" << m_pgo->keyPoses().size()
-          << ",\"last_synced_stamp\":" << audit_sync_time << "}\n";
-        f.close(); std::rename((audit_path + ".tmp").c_str(), audit_path.c_str());
     }
 
     void loadParameters()
@@ -106,6 +83,8 @@ public:
         m_pgo_config.loop_submap_half_range = config["loop_submap_half_range"].as<int>();
         m_pgo_config.submap_resolution = config["submap_resolution"].as<double>();
         m_pgo_config.min_loop_detect_duration = config["min_loop_detect_duration"].as<double>();
+        m_pgo_config.loop_retry_candidates = config["loop_retry_candidates"].as<bool>(true);
+        m_pgo_config.loop_direction_mode = config["loop_direction_mode"].as<std::string>("weak100");
         m_pgo_config.loop_view_gate_enabled = config["loop_view_gate_enabled"].as<bool>(false);
         if (m_pgo_config.loop_view_gate_enabled)
         {
@@ -117,15 +96,25 @@ public:
             m_pgo_config.view_max_range_m = config["view_max_range_m"].as<double>();
             const auto r = config["view_r_il"].as<std::vector<double>>();
             const auto t = config["view_t_il"].as<std::vector<double>>();
-            if (r.size()!=9 || t.size()!=3) throw std::invalid_argument("view_r_il must have 9 values; view_t_il must have 3");
-            for (int i=0;i<3;++i) { m_pgo_config.view_t_il(i)=t[i]; for (int j=0;j<3;++j) m_pgo_config.view_r_il(i,j)=r[3*i+j]; }
+            if (r.size() != 9 || t.size() != 3)
+                throw std::invalid_argument("view_r_il must have 9 values; view_t_il must have 3");
+            for (int i = 0; i < 3; ++i)
+            {
+                m_pgo_config.view_t_il(i) = t[i];
+                for (int j = 0; j < 3; ++j)
+                    m_pgo_config.view_r_il(i, j) = r[3 * i + j];
+            }
         }
+        RCLCPP_INFO(this->get_logger(), "Loop config: radius=%.2fm retry=%s direction=%s view_gate=%s",
+                    m_pgo_config.loop_search_radius,
+                    m_pgo_config.loop_retry_candidates ? "true" : "false",
+                    m_pgo_config.loop_direction_mode.c_str(),
+                    m_pgo_config.loop_view_gate_enabled ? "true" : "false");
     }
+
     void syncCB(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &cloud_msg, const nav_msgs::msg::Odometry::ConstSharedPtr &odom_msg)
     {
-
-        ++audit_sync; audit_sync_time=cloud_msg->header.stamp.sec+cloud_msg->header.stamp.nanosec*1e-9;
-        std::lock_guard<std::mutex>(m_state.message_mutex);
+        std::lock_guard<std::mutex> lock(m_state.message_mutex);
         CloudWithPose cp;
         cp.pose.setTime(cloud_msg->header.stamp.sec, cloud_msg->header.stamp.nanosec);
         if (cp.pose.second < m_state.last_message_time)
@@ -168,7 +157,7 @@ public:
     {
         if (m_loop_marker_pub->get_subscription_count() == 0)
             return;
-        if (m_pgo->historyPairs().size() == 0)
+        if (m_pgo->historyPairs().empty())
             return;
 
         visualization_msgs::msg::MarkerArray marker_array;
@@ -228,35 +217,51 @@ public:
         m_loop_marker_pub->publish(marker_array);
     }
 
-    void timerCB()
+    bool processFrame(const CloudWithPose &cp)
     {
-        ++audit_timer_calls;
-        if (m_state.cloud_buffer.size() == 0)
-            return;
-        CloudWithPose cp = m_state.cloud_buffer.front();
-        // 清理队列
-        {
-            std::lock_guard<std::mutex>(m_state.message_mutex);
-            m_state.cloud_buffer.pop();
-            ++audit_processed;
-        }
         builtin_interfaces::msg::Time cur_time;
         cur_time.sec = cp.pose.sec;
         cur_time.nanosec = cp.pose.nsec;
         if (!m_pgo->addKeyPose(cp))
         {
-
             sendBroadCastTF(cur_time);
-            return;
+            return false;
         }
 
         m_pgo->searchForLoopPairs();
+        if (m_pgo->hasLoop())
+        {
+            for (const auto &pair : m_pgo->pendingPairs())
+            {
+                RCLCPP_INFO(this->get_logger(), "Loop accepted #%zu: source=%zu target=%zu score=%.6f cov=%s",
+                            m_pgo->historyPairs().size(), pair.source_id, pair.target_id,
+                            pair.score, pair.has_covariance ? "weak100" : "score");
+            }
+        }
 
         m_pgo->smoothAndUpdate();
 
         sendBroadCastTF(cur_time);
 
         publishLoopMarkers(cur_time);
+        return true;
+    }
+
+    void timerCB()
+    {
+        while (true)
+        {
+            CloudWithPose cp;
+            {
+                std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                if (m_state.cloud_buffer.empty())
+                    return;
+                cp = m_state.cloud_buffer.front();
+                m_state.cloud_buffer.pop();
+            }
+            if (processFrame(cp))
+                return;
+        }
     }
 
     void saveMapsCB(const std::shared_ptr<interface::srv::SaveMaps::Request> request, std::shared_ptr<interface::srv::SaveMaps::Response> response)
@@ -268,7 +273,26 @@ public:
             return;
         }
 
-        if (m_pgo->keyPoses().size() == 0)
+        size_t drained = 0;
+        while (true)
+        {
+            CloudWithPose cp;
+            {
+                std::lock_guard<std::mutex> lock(m_state.message_mutex);
+                if (m_state.cloud_buffer.empty())
+                    break;
+                cp = m_state.cloud_buffer.front();
+                m_state.cloud_buffer.pop();
+            }
+            processFrame(cp);
+            ++drained;
+        }
+        if (drained > 0)
+        {
+            RCLCPP_INFO(this->get_logger(), "Drained %zu buffered frames before saving map", drained);
+        }
+
+        if (m_pgo->keyPoses().empty())
         {
             response->success = false;
             response->message = "NO POSES!";
@@ -280,29 +304,24 @@ public:
         std::filesystem::path poses_txt_path = p_dir / "poses.txt";
         std::filesystem::path map_path = p_dir / "map.pcd";
 
+        std::ofstream txt_file;
         if (request->save_patches)
         {
             if (std::filesystem::exists(patches_dir))
-            {
                 std::filesystem::remove_all(patches_dir);
-            }
-
             std::filesystem::create_directories(patches_dir);
-
             if (std::filesystem::exists(poses_txt_path))
-            {
                 std::filesystem::remove(poses_txt_path);
-            }
+            txt_file.open(poses_txt_path);
+            txt_file << std::setprecision(12);
             RCLCPP_INFO(this->get_logger(), "Patches Path: %s", patches_dir.string().c_str());
         }
-        RCLCPP_INFO(this->get_logger(), "SAVE MAP TO %s", map_path.string().c_str());
-
-        std::ofstream txt_file(poses_txt_path);
+        RCLCPP_INFO(this->get_logger(), "SAVE MAP TO %s (keyframes=%zu, loops=%zu)",
+                    map_path.string().c_str(), m_pgo->keyPoses().size(), m_pgo->historyPairs().size());
 
         CloudType::Ptr ret(new CloudType);
         for (size_t i = 0; i < m_pgo->keyPoses().size(); i++)
         {
-
             CloudType::Ptr body_cloud = m_pgo->keyPoses()[i].body_cloud;
             if (request->save_patches)
             {
@@ -311,24 +330,21 @@ public:
                 pcl::io::savePCDFileBinary(patch_path.string(), *body_cloud);
                 Eigen::Quaterniond q(m_pgo->keyPoses()[i].r_global);
                 V3D t = m_pgo->keyPoses()[i].t_global;
-                txt_file << patch_name << " " << t.x() << " " << t.y() << " " << t.z() << " " << q.w() << " " << q.x() << " " << q.y() << " " << q.z() << std::endl;
+                txt_file << patch_name << " " << t.x() << " " << t.y() << " " << t.z() << " " << q.w() << " " << q.x() << " " << q.y() << " " << q.z() << '\n';
             }
             CloudType::Ptr world_cloud(new CloudType);
             pcl::transformPointCloud(*body_cloud, *world_cloud, m_pgo->keyPoses()[i].t_global, Eigen::Quaterniond(m_pgo->keyPoses()[i].r_global));
             *ret += *world_cloud;
         }
-        txt_file.close();
+        if (txt_file.is_open())
+            txt_file.close();
         pcl::io::savePCDFileBinary(map_path.string(), *ret);
+        RCLCPP_INFO(this->get_logger(), "SAVED MAP: points=%zu", ret->size());
         response->success = true;
         response->message = "SAVE SUCCESS!";
     }
 
 private:
-    std::string audit_path;
-    uint64_t audit_processed=0;
-    uint64_t audit_cloud=0,audit_odom=0,audit_sync=0,audit_timer_calls=0;
-    double audit_cloud_time=0,audit_odom_time=0,audit_sync_time=0;
-    rclcpp::TimerBase::SharedPtr audit_timer;
     NodeConfig m_node_config;
     Config m_pgo_config;
     NodeState m_state;
