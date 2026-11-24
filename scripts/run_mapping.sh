@@ -10,7 +10,7 @@ output_dir="$output_root/$stamp"
 mkdir -p "$output_dir/ros_logs"
 
 export ROS_LOG_DIR="$output_dir/ros_logs"
-export OMP_NUM_THREADS=2
+export OMP_NUM_THREADS=4
 export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export PYTHONDONTWRITEBYTECODE=1

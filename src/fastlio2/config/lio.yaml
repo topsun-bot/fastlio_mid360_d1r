@@ -2,6 +2,7 @@
 imu_topic: /iv_imu
 lidar_topic: /iv_points
 # Match the reliable D1R driver/bag publisher. Set false only for a best-effort driver.
+imu_reliable: true
 lidar_reliable: true
 lidar_queue_size: 100
 body_frame: d1r_imu

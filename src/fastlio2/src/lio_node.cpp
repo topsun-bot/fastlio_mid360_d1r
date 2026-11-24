@@ -5,6 +5,7 @@
 #include <iostream>
 #include <chrono>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 
@@ -21,10 +22,13 @@
 #include <yaml-cpp/yaml.h>
 
 using namespace std::chrono_literals;
+
 struct NodeConfig
 {
     std::string imu_topic = "/iv_imu";
     double imu_acc_scale = 1.0;
+    bool imu_reliable = true;
+    int imu_queue_size = 5000;
     std::string lidar_topic = "/iv_points";
     bool lidar_reliable = true;
     int lidar_queue_size = 100;
@@ -32,11 +36,13 @@ struct NodeConfig
     std::string world_frame = "lidar";
     bool print_time_cost = false;
 };
+
 struct StateData
 {
     bool lidar_pushed = false;
-    std::mutex imu_mutex;
-    std::mutex lidar_mutex;
+    // Protects input queues and timestamps across ingress and timer callback groups.
+    // Never held while running MapBuilder or publishing.
+    std::mutex input_mutex;
     double last_lidar_time = -1.0;
     double last_imu_time = -1.0;
     std::deque<IMUData> imu_buffer;
@@ -52,13 +58,29 @@ public:
         RCLCPP_INFO(this->get_logger(), "LIO Node Started");
         loadParameters();
 
-        m_imu_sub = this->create_subscription<sensor_msgs::msg::Imu>(m_node_config.imu_topic, rclcpp::SensorDataQoS().keep_last(1000), std::bind(&LIONode::imuCB, this, std::placeholders::_1));
+        // Isolate sensor ingress from the default callback group so estimation
+        // does not stall incoming IMU/LiDAR callbacks on embedded platforms.
+        m_sensor_group = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+        rclcpp::SubscriptionOptions sensor_options;
+        sensor_options.callback_group = m_sensor_group;
+
+        auto imu_qos = rclcpp::QoS(rclcpp::KeepLast(m_node_config.imu_queue_size));
+        if (m_node_config.imu_reliable)
+            imu_qos.reliable();
+        else
+            imu_qos.best_effort();
+        m_imu_sub = this->create_subscription<sensor_msgs::msg::Imu>(
+            m_node_config.imu_topic, imu_qos,
+            std::bind(&LIONode::imuCB, this, std::placeholders::_1), sensor_options);
+
         auto lidar_qos = rclcpp::QoS(rclcpp::KeepLast(m_node_config.lidar_queue_size));
         if (m_node_config.lidar_reliable)
             lidar_qos.reliable();
         else
             lidar_qos.best_effort();
-        m_lidar_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(m_node_config.lidar_topic, lidar_qos, std::bind(&LIONode::lidarCB, this, std::placeholders::_1));
+        m_lidar_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+            m_node_config.lidar_topic, lidar_qos,
+            std::bind(&LIONode::lidarCB, this, std::placeholders::_1), sensor_options);
 
         m_body_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("body_cloud", 10000);
         m_world_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("world_cloud", 10000);
@@ -91,6 +113,8 @@ public:
 
         m_node_config.imu_topic = config["imu_topic"].as<std::string>();
         m_node_config.imu_acc_scale = config["imu_acc_scale"].as<double>(1.0);
+        m_node_config.imu_reliable = config["imu_reliable"].as<bool>(true);
+        m_node_config.imu_queue_size = config["imu_queue_size"].as<int>(5000);
         m_node_config.lidar_topic = config["lidar_topic"].as<std::string>();
         m_node_config.lidar_reliable = config["lidar_reliable"].as<bool>(true);
         m_node_config.lidar_queue_size = config["lidar_queue_size"].as<int>(100);
@@ -129,32 +153,38 @@ public:
 
     void imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)
     {
-        std::lock_guard<std::mutex> lock(m_state_data.imu_mutex);
+        std::lock_guard<std::mutex> lock(m_state_data.input_mutex);
         double timestamp = Utils::getSec(msg->header);
         if (timestamp < m_state_data.last_imu_time)
         {
             RCLCPP_WARN(this->get_logger(), "IMU Message is out of order");
             std::deque<IMUData>().swap(m_state_data.imu_buffer);
         }
-        m_state_data.imu_buffer.emplace_back(V3D(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z) * m_node_config.imu_acc_scale,
-                                             V3D(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z),
-                                             timestamp);
+        m_state_data.imu_buffer.emplace_back(
+            V3D(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z) * m_node_config.imu_acc_scale,
+            V3D(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z),
+            timestamp);
         m_state_data.last_imu_time = timestamp;
     }
+
     void lidarCB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
     {
         CloudType::Ptr cloud;
-        try {
+        try
+        {
             cloud = Utils::seyond2PCL(msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range, m_builder_config.lidar_max_range);
-        } catch (const std::exception &e) {
+        }
+        catch (const std::exception &e)
+        {
             RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Invalid Seyond cloud: %s", e.what());
             return;
         }
-        if (cloud->size() < 5) {
+        if (cloud->size() < 5)
+        {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Skipping scan with fewer than 5 usable points");
             return;
         }
-        std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
+        std::lock_guard<std::mutex> lock(m_state_data.input_mutex);
         double timestamp = Utils::getSec(msg->header);
         if (timestamp < m_state_data.last_lidar_time)
         {
@@ -167,6 +197,7 @@ public:
 
     bool syncPackage()
     {
+        std::lock_guard<std::mutex> lock(m_state_data.input_mutex);
         if (m_state_data.imu_buffer.empty() || m_state_data.lidar_buffer.empty())
             return false;
         if (!m_state_data.lidar_pushed)
@@ -297,6 +328,7 @@ public:
     }
 
 private:
+    rclcpp::CallbackGroup::SharedPtr m_sensor_group;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr m_lidar_sub;
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr m_imu_sub;
 
@@ -318,7 +350,12 @@ private:
 int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
-    rclcpp::spin(std::make_shared<LIONode>());
+    auto node = std::make_shared<LIONode>();
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 2);
+    executor.add_node(node);
+    executor.spin();
+    executor.remove_node(node);
+    node.reset();
     rclcpp::shutdown();
     return 0;
 }
