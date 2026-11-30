@@ -44,7 +44,9 @@ struct Config
     double ng = 0.01;
     double nba = 0.0001;
     double nbg = 0.0001;
-    int imu_init_num = 20;
+    int imu_init_num = 100;
+    double imu_init_acc_std_max = 0.5;
+    double imu_init_gyro_std_max = 0.05;
     int near_search_num = 5;
     int ieskf_max_iter = 5;
     bool gravity_align = true;
@@ -53,6 +55,11 @@ struct Config
     V3D t_il = V3D::Zero();
 
     double lidar_cov_inv = 1000.0;
+    bool degen_enable = true;
+    double degen_wall_nz_max = 0.50;
+    double degen_min_eig = 45.0;
+    double degen_ratio_thresh = 0.12;
+    double degen_min_scale = 0.10;
     std::string sample_mode = "normal";
     int sample_budget = 1500;
 };

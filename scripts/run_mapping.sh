@@ -16,4 +16,4 @@ export MKL_NUM_THREADS=1
 export PYTHONDONTWRITEBYTECODE=1
 
 printf 'mapping output: %s\n' "$output_dir"
-exec ros2 launch pgo mapping.launch.py "rviz:=${RVIZ:-false}"
+exec ros2 launch pgo mapping.launch.py "sensor:=${SENSOR:-d1r}" "rviz:=${RVIZ:-false}"

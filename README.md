@@ -1,130 +1,120 @@
-# fastlio2_d1r
+# fastlio_mid360_d1r
 
-基于 Liang [`FASTLIO2_ROS2`](https://github.com/liangheming/FASTLIO2_ROS2) @ `7baa59f` 修改，适配 Seyond Hummingbird D1-R。前端按 42 个法向桶均衡采样，每次迭代最多 1500 个观测；后端做 3 m 自动回环，并把回环平移的弱方向协方差交给 iSAM2。仓库只放 ROS2 编译和运行需要的代码、配置和说明。
+基于 [`liangheming/FASTLIO2_ROS2`](https://github.com/liangheming/FASTLIO2_ROS2)（commit `7baa59f`）演进的 ROS 2 Humble 激光惯性里程计（LIO）与位姿图优化（PGO）建图工程，通过独立配置档案同时兼容 **Livox MID-360**（360° 全向非重复扫描）与 **Seyond Hummingbird D1-R**（前向固态视场）。
 
-## 特点
+## 核心特性
 
-- D1R `/iv_points` PointCloud2 与 `/iv_imu` 直接输入，保留逐点时间用于去畸变；点云默认 reliable QoS，避免大数据帧静默丢失。
-- FAST-LIO2 前端按 42 个法向桶均衡选择观测，每次迭代最多 1500 个。
-- 3 m 自动回环搜索、候选失败重试和 D1R 前向视野候选门。
-- 回环平移的弱方向协方差，以及 iSAM2 位姿图优化。
-- 关键帧地图保存服务及可选 RViz2 显示。
+- **双雷达零改码切换**：通过启动参数 `sensor:=mid360` 或 `sensor:=d1r` 自动加载完全隔离的前后端参数文件：
+  - `sensor:=mid360` → `lio_mid360.yaml` + `pgo_mid360.yaml`
+  - `sensor:=d1r` → `lio_d1r.yaml` + `pgo_d1r.yaml`
+- **前端 LIO（`fastlio2`）**：
+  - 同时支持 Livox `CustomMsg` / `PointCloud2` 与 Seyond `PointCloud2` 逐点去畸变；
+  - 静止窗口方差检验与重力模长自标定、无 `180°` 奇异水平世界系初始化；
+  - 可选全量保留（`all`，适配 MID-360）或 42 向法向桶均衡采样（`normal`，适配 D1-R）及水平/垂直解耦退化抑制。
+- **后端 PGO（`pgo`）**：
+  - Z 向探针 + 两阶段子图 GICP（按需回退高质量 2D 粗搜种子）；
+  - 水平墙面与地面高程解耦的回环协方差模型（`directional_covariance`），单向退化走廊自动释放延伸轴自由度防滑移；
+  - 支持多层楼重力锁死 4-DOF 闭环（防楼板翘曲）、跨层高度门控（防楼梯井跨层误吸）及前向固态视场门控；
+  - 支持同步录制原始 rosbag、定时或信号触发自动排空存图退出。
+
+详细架构与参数设计依据见 [`docs/DESIGN_NOTES.md`](docs/DESIGN_NOTES.md)。
 
 ## 仓库结构
 
 ```text
-src/
-  interface/   ROS2 服务定义
-  fastlio2/    D1R 输入与 LIO
-  pgo/         自动回环与 PGO
-scripts/
-  run_mapping.sh
+fastlio_mid360_d1r/
+├── docs/
+│   └── DESIGN_NOTES.md          # 双雷达隔离设计与参数说明
+├── scripts/
+│   └── run_mapping.sh           # 按时间戳隔离日志的一键启动脚本
+└── src/
+    ├── interface/               # SaveMaps.srv 地图保存服务定义
+    ├── fastlio2/
+    │   ├── config/
+    │   │   ├── lio_d1r.yaml
+    │   │   └── lio_mid360.yaml
+    │   └── src/
+    └── pgo/
+        ├── config/
+        │   ├── pgo_d1r.yaml
+        │   └── pgo_mid360.yaml
+        ├── launch/
+        │   ├── mapping.launch.py
+        │   └── sensor.launch.py
+        ├── rviz/pgo.rviz
+        ├── scripts/             # 自动存图与录包辅助节点
+        └── src/
 ```
 
-## 依赖
+## 依赖与编译
 
-- Ubuntu 22.04、ROS2 Humble
+### 依赖环境
+- Ubuntu 22.04 + ROS 2 Humble
 - C++17、PCL、Eigen3、yaml-cpp、OpenMP
-- Sophus（历史验证环境为 1.22.10）
-- GTSAM（历史验证环境为 4.2.0）
-- 可选 RViz2
+- Sophus（`>= 1.22`）
+- GTSAM（`>= 4.2`）
+- `livox_ros_driver2`（可选：编译时自动检测；若未安装，仍可编译并运行 `PointCloud2` 模式与 D1-R）
 
-请确保 Sophus 和 GTSAM 的 CMake 包可通过 `CMAKE_PREFIX_PATH` 找到。
-
-## 编译
-
-在仓库根目录执行。Sophus 和 GTSAM 的 CMake 包要能被找到；本机若装在独立前缀，把它们加进 `CMAKE_PREFIX_PATH`。
+### 编译步骤
 
 ```bash
 source /opt/ros/humble/setup.bash
-export CMAKE_PREFIX_PATH=/path/to/sophus:/path/to/gtsam:${CMAKE_PREFIX_PATH:-}
-colcon build --symlink-install --packages-select interface fastlio2 pgo
+# 若 Sophus / GTSAM / livox_ros_driver2 安装在独立路径，先加入 CMAKE_PREFIX_PATH 或 source 对应 setup.bash
+colcon build --symlink-install --packages-select interface fastlio2 pgo --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
 ```
 
-编译产物在 `build/`、`install/`、`log/`，不进入版本库。GTSAM 装在独立前缀时，CMake 通常会把库目录写进 `pgo_node` 的运行路径；若启动仍提示找不到 `libgtsam.so.4`，把该库目录加入 `LD_LIBRARY_PATH`。
+## 运行与使用
 
-## 使用
+启动后请保持载体静止 1~2 秒完成 IMU 静止重力自标定，随后开始移动建图。
 
-启动入口是 `ros2 launch pgo mapping.launch.py`，同时拉起 LIO 和 PGO。核心算法开关在配置文件中设置，默认开启 `normal1500` 与 `weak100`：
-
-| 配置文件 | 参数 | 默认值 | 说明 |
-|---|---|---|---|
-| `src/fastlio2/config/lio.yaml` | `sample_mode` | `normal` | 观测采样模式：`normal` / `all` / `uniform` / `geometry` |
-| `src/fastlio2/config/lio.yaml` | `sample_budget` | `1500` | 每次 IESKF 迭代的最大观测点数 |
-| `src/pgo/config/pgo.yaml` | `loop_retry_candidates` | `true` | 回环候选 ICP 失败后继续尝试后续候选 |
-| `src/pgo/config/pgo.yaml` | `loop_direction_mode` | `weak100` | 回环平移协方差模式：`weak100` / `score` |
-
-D1-R 驱动需要发布 `/iv_points`（`sensor_msgs/PointCloud2`，带逐点时间）和 `/iv_imu`（线加速度 m/s²，角速度 rad/s）。点云订阅默认 `lidar_reliable: true`，与当前驱动和示例 bag 的 reliable 发布端一致。发布端是 best-effort 时，把 `src/fastlio2/config/lio.yaml` 里的该项改成 `false`。`t_il = [0, 0, 0]` 是壳内杆臂的零初值，厂家手册没有给出这个距离。
-
-### 实车
-
-先编译并 `source install/setup.bash`。启动后保持雷达静止，等 IMU 初始化结束再移动。
+### 1. Livox MID-360 建图
 
 ```bash
-ros2 launch pgo mapping.launch.py
+# 终端 1：启动 MID-360 雷达驱动（若驱动已由系统服务拉起则跳过）
+ros2 launch pgo sensor.launch.py
+
+# 终端 2：启动 MID-360 LIO + PGO 建图（可选开启 RViz、同步录包、限时自动存图）
+ros2 launch pgo mapping.launch.py sensor:=mid360
+ros2 launch pgo mapping.launch.py sensor:=mid360 rviz:=true record_bag:=true max_duration:=600 map_name:=run01
 ```
 
-需要画面时加上 RViz。配置在 `src/pgo/rviz/pgo.rviz`。
+### 2. Seyond D1-R 建图
 
 ```bash
-ros2 launch pgo mapping.launch.py rviz:=true
+ros2 launch pgo mapping.launch.py sensor:=d1r
+ros2 launch pgo mapping.launch.py sensor:=d1r rviz:=true
 ```
 
-建图结束后保存。`file_path` 必须是已经存在的目录，成功后里面有 `map.pcd`、`poses.txt` 和 `patches/`。
+也可使用日志分目录脚本启动：
 
 ```bash
-mkdir -p /path/to/map
-ros2 service call /pgo/save_maps interface/srv/SaveMaps \
-  "{file_path: /path/to/map, save_patches: true}"
+SENSOR=mid360 RVIZ=false bash scripts/run_mapping.sh
+SENSOR=d1r RVIZ=true bash scripts/run_mapping.sh
 ```
 
-### 回放 bag
+### 3. 保存地图
 
-另开一个终端，等上面的节点起来后再播放。reliable 点云需要启动发现延时和结束确认，否则首尾帧会丢掉。
+- **服务调用手动存图**（保存 `map.pcd`、优化位姿 `poses.txt`、前端位姿 `poses_raw.txt` 及关键帧 `patches/`）：
+  ```bash
+  ros2 service call /pgo/save_maps interface/srv/SaveMaps \
+    "{file_path: '/path/to/save_dir', save_patches: true}"
+  ```
+- **开启 `max_duration` 时提前安全收尾存图并停止录包**：
+  ```bash
+  pkill -USR1 -f auto_save_timer.py
+  ```
+
+### 4. 离线回放 rosbag 建图
 
 ```bash
-ros2 bag play /path/to/bag --rate 1 --delay 2 \
-  --wait-for-all-acked 10000 --disable-keyboard-controls
+# 终端 1：按对应雷达型号启动建图节点
+ros2 launch pgo mapping.launch.py sensor:=mid360   # 或 sensor:=d1r
+
+# 终端 2：回放原始数据包，播放完毕等待数秒后调用 /pgo/save_maps 保存
+ros2 bag play /path/to/bag --rate 1.0 --delay 2
 ```
 
-播放结束后等几秒，再调用上面的保存服务。
+## 开源许可与来源说明
 
-约 65 秒室内示例的校验、解压和一键脚本见 [`examples/README.md`](examples/README.md)：
-
-```bash
-bash examples/run_example.sh /absolute/path/to/d1r_weak100_indoor_65s
-```
-
-### 单独的输出目录
-
-需要按次分目录保存 ROS 日志并固定线程数时，可使用启动脚本。它会建立 `mapping_runs/<时间戳>/ros_logs`，再启动同一个 launch 文件。
-
-```bash
-bash scripts/run_mapping.sh
-RVIZ=true bash scripts/run_mapping.sh
-OUTPUT_ROOT=/path/to/results bash scripts/run_mapping.sh
-```
-
-数值配置在 `src/fastlio2/config/lio.yaml` 和 `src/pgo/config/pgo.yaml`。
-
-## 不包含的内容
-
-原始 bag、PCD/地图、checkpoints、实验结果、日志、预编译库、Docker 镜像、厂商 SDK、HBA、localizer、GLIM 和后续运行优化实验均未纳入。原生预编译库回放不在本仓库中；这里提供的是 ROS2 源码构建路径。
-
-## 来源
-
-上游项目：[`liangheming/FASTLIO2_ROS2`](https://github.com/liangheming/FASTLIO2_ROS2) @ `7baa59f7339ba88ce3b646fe35b23f61031c5d3f`。MIT 许可文本保留在各包及根目录；发布前请阅读 `NOTICE.md` 并确认新增修改的版权署名。
-
-## TODO
-
-- 退化检测
-- 退化场景优化
-
-## Contributors
-
-- Codex
-- Cursor
-- Gemini
-- DeepSeek
-- Doubao
+本项目基于 [`liangheming/FASTLIO2_ROS2`](https://github.com/liangheming/FASTLIO2_ROS2)（MIT License），详见根目录 [`LICENSE`](LICENSE) 与 [`NOTICE.md`](NOTICE.md)。

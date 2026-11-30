@@ -1,13 +1,18 @@
+#include <algorithm>
 #include <mutex>
 #include <vector>
 #include <queue>
 #include <memory>
 #include <iostream>
 #include <chrono>
+#include <stdexcept>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#ifdef HAVE_LIVOX_DRIVER
+#include <livox_ros_driver2/msg/custom_msg.hpp>
+#endif
 
 #include "utils.h"
 #include "map_builder/commons.h"
@@ -25,6 +30,7 @@ using namespace std::chrono_literals;
 
 struct NodeConfig
 {
+    std::string lidar_type = "seyond";
     std::string imu_topic = "/iv_imu";
     double imu_acc_scale = 1.0;
     bool imu_reliable = true;
@@ -37,16 +43,21 @@ struct NodeConfig
     bool print_time_cost = false;
 };
 
+struct BufferedScan
+{
+    double start_time = 0.0;
+    double end_time = 0.0;
+    pcl::PointCloud<pcl::PointXYZINormal>::Ptr cloud;
+};
+
 struct StateData
 {
     bool lidar_pushed = false;
-    // Protects input queues and timestamps across ingress and timer callback groups.
-    // Never held while running MapBuilder or publishing.
     std::mutex input_mutex;
     double last_lidar_time = -1.0;
     double last_imu_time = -1.0;
     std::deque<IMUData> imu_buffer;
-    std::deque<std::pair<double, pcl::PointCloud<pcl::PointXYZINormal>::Ptr>> lidar_buffer;
+    std::deque<BufferedScan> lidar_buffer;
     nav_msgs::msg::Path path;
 };
 
@@ -58,8 +69,6 @@ public:
         RCLCPP_INFO(this->get_logger(), "LIO Node Started");
         loadParameters();
 
-        // Isolate sensor ingress from the default callback group so estimation
-        // does not stall incoming IMU/LiDAR callbacks on embedded platforms.
         m_sensor_group = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
         rclcpp::SubscriptionOptions sensor_options;
         sensor_options.callback_group = m_sensor_group;
@@ -78,9 +87,28 @@ public:
             lidar_qos.reliable();
         else
             lidar_qos.best_effort();
-        m_lidar_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            m_node_config.lidar_topic, lidar_qos,
-            std::bind(&LIONode::lidarCB, this, std::placeholders::_1), sensor_options);
+
+        if (m_node_config.lidar_type == "seyond" || m_node_config.lidar_type == "livox_pcl2")
+        {
+            m_lidar_pcl2_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+                m_node_config.lidar_topic, lidar_qos,
+                std::bind(&LIONode::lidarPCL2CB, this, std::placeholders::_1), sensor_options);
+        }
+        else if (m_node_config.lidar_type == "livox")
+        {
+#ifdef HAVE_LIVOX_DRIVER
+            m_lidar_livox_sub = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(
+                m_node_config.lidar_topic, lidar_qos,
+                std::bind(&LIONode::lidarLivoxCB, this, std::placeholders::_1), sensor_options);
+#else
+            throw std::runtime_error("lidar_type=livox requested, but fastlio2 was built without livox_ros_driver2");
+#endif
+        }
+        else
+        {
+            throw std::invalid_argument("Unsupported lidar_type: " + m_node_config.lidar_type +
+                                        " (expected seyond, livox, or livox_pcl2)");
+        }
 
         m_body_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("body_cloud", 10000);
         m_world_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("world_cloud", 10000);
@@ -94,6 +122,19 @@ public:
         m_kf = std::make_shared<IESKF>();
         m_builder = std::make_shared<MapBuilder>(m_builder_config, m_kf);
         m_timer = this->create_wall_timer(20ms, std::bind(&LIONode::timerCB, this));
+    }
+
+    ~LIONode()
+    {
+        if (m_scan_count > 0)
+        {
+            const V3D t = m_kf->x().t_wi;
+            const double pct = 100.0 * static_cast<double>(m_degen_count) / static_cast<double>(m_scan_count);
+            RCLCPP_INFO(this->get_logger(),
+                        "[LIO_SUMMARY] scans=%zu degen=%zu(%.1f%%) min_lam0=%.1f min_ratio=%.3f min_s0=%.3f raw_end=(%+.3f,%+.3f,%+.3f) |raw_end|=%.3fm",
+                        m_scan_count, m_degen_count, pct, m_min_lam0, m_min_ratio, m_min_scale0,
+                        t.x(), t.y(), t.z(), t.norm());
+        }
     }
 
     void loadParameters()
@@ -111,6 +152,7 @@ public:
 
         RCLCPP_INFO(this->get_logger(), "LOAD FROM YAML CONFIG PATH: %s", config_path.c_str());
 
+        m_node_config.lidar_type = config["lidar_type"].as<std::string>("seyond");
         m_node_config.imu_topic = config["imu_topic"].as<std::string>();
         m_node_config.imu_acc_scale = config["imu_acc_scale"].as<double>(1.0);
         m_node_config.imu_reliable = config["imu_reliable"].as<bool>(true);
@@ -135,7 +177,9 @@ public:
         m_builder_config.nba = config["nba"].as<double>();
         m_builder_config.nbg = config["nbg"].as<double>();
 
-        m_builder_config.imu_init_num = config["imu_init_num"].as<int>();
+        m_builder_config.imu_init_num = config["imu_init_num"].as<int>(100);
+        m_builder_config.imu_init_acc_std_max = config["imu_init_acc_std_max"].as<double>(0.5);
+        m_builder_config.imu_init_gyro_std_max = config["imu_init_gyro_std_max"].as<double>(0.05);
         m_builder_config.near_search_num = config["near_search_num"].as<int>();
         m_builder_config.ieskf_max_iter = config["ieskf_max_iter"].as<int>();
         m_builder_config.gravity_align = config["gravity_align"].as<bool>();
@@ -145,10 +189,21 @@ public:
         m_builder_config.t_il << t_il_vec[0], t_il_vec[1], t_il_vec[2];
         m_builder_config.r_il << r_il_vec[0], r_il_vec[1], r_il_vec[2], r_il_vec[3], r_il_vec[4], r_il_vec[5], r_il_vec[6], r_il_vec[7], r_il_vec[8];
         m_builder_config.lidar_cov_inv = config["lidar_cov_inv"].as<double>();
+        m_builder_config.degen_enable = config["degen_enable"].as<bool>(true);
+        m_builder_config.degen_wall_nz_max = config["degen_wall_nz_max"].as<double>(0.50);
+        m_builder_config.degen_min_eig = config["degen_min_eig"].as<double>(45.0);
+        m_builder_config.degen_ratio_thresh = config["degen_ratio_thresh"].as<double>(0.12);
+        m_builder_config.degen_min_scale = config["degen_min_scale"].as<double>(0.10);
         m_builder_config.sample_mode = config["sample_mode"].as<std::string>("normal");
         m_builder_config.sample_budget = config["sample_budget"].as<int>(1500);
-        RCLCPP_INFO(this->get_logger(), "Observation sampling: mode=%s budget=%d",
-                    m_builder_config.sample_mode.c_str(), m_builder_config.sample_budget);
+        RCLCPP_INFO(this->get_logger(), "Sensor config: lidar_type=%s lidar_topic=%s imu_topic=%s acc_scale=%.4f",
+                    m_node_config.lidar_type.c_str(), m_node_config.lidar_topic.c_str(),
+                    m_node_config.imu_topic.c_str(), m_node_config.imu_acc_scale);
+        RCLCPP_INFO(this->get_logger(), "Observation sampling: mode=%s budget=%d | degen=%s(eig=%.0f ratio=%.2f s_min=%.3f)",
+                    m_builder_config.sample_mode.c_str(), m_builder_config.sample_budget,
+                    m_builder_config.degen_enable ? "on" : "off",
+                    m_builder_config.degen_min_eig, m_builder_config.degen_ratio_thresh,
+                    m_builder_config.degen_min_scale);
     }
 
     void imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)
@@ -167,16 +222,33 @@ public:
         m_state_data.last_imu_time = timestamp;
     }
 
-    void lidarCB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
+    void enqueueScan(double timestamp, CloudType::Ptr cloud, double end_time)
+    {
+        std::lock_guard<std::mutex> lock(m_state_data.input_mutex);
+        if (timestamp < m_state_data.last_lidar_time)
+        {
+            RCLCPP_WARN(this->get_logger(), "Lidar Message is out of order");
+            std::deque<BufferedScan>().swap(m_state_data.lidar_buffer);
+        }
+        m_state_data.lidar_buffer.push_back(BufferedScan{timestamp, end_time, cloud});
+        m_state_data.last_lidar_time = timestamp;
+    }
+
+    void lidarPCL2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
     {
         CloudType::Ptr cloud;
+        double full_end_ms = 0.0;
+        const bool is_livox_pcl2 = (m_node_config.lidar_type == "livox_pcl2");
         try
         {
-            cloud = Utils::seyond2PCL(msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range, m_builder_config.lidar_max_range);
+            if (is_livox_pcl2)
+                cloud = Utils::livoxPCL2(msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range, m_builder_config.lidar_max_range, &full_end_ms);
+            else
+                cloud = Utils::seyond2PCL(msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range, m_builder_config.lidar_max_range);
         }
         catch (const std::exception &e)
         {
-            RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Invalid Seyond cloud: %s", e.what());
+            RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Invalid PointCloud2: %s", e.what());
             return;
         }
         if (cloud->size() < 5)
@@ -184,16 +256,49 @@ public:
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Skipping scan with fewer than 5 usable points");
             return;
         }
-        std::lock_guard<std::mutex> lock(m_state_data.input_mutex);
-        double timestamp = Utils::getSec(msg->header);
-        if (timestamp < m_state_data.last_lidar_time)
+        const double timestamp = Utils::getSec(msg->header);
+        if (is_livox_pcl2)
         {
-            RCLCPP_WARN(this->get_logger(), "Lidar Message is out of order");
-            std::deque<std::pair<double, pcl::PointCloud<pcl::PointXYZINormal>::Ptr>>().swap(m_state_data.lidar_buffer);
+            std::stable_sort(cloud->points.begin(), cloud->points.end(),
+                             [](const PointType &p1, const PointType &p2) { return p1.curvature < p2.curvature; });
+            const double end_ms = std::max<double>(full_end_ms, cloud->points.back().curvature);
+            enqueueScan(timestamp, cloud, timestamp + end_ms / 1000.0);
         }
-        m_state_data.lidar_buffer.emplace_back(timestamp, cloud);
-        m_state_data.last_lidar_time = timestamp;
+        else
+        {
+            std::sort(cloud->points.begin(), cloud->points.end(),
+                      [](PointType &p1, PointType &p2) { return p1.curvature < p2.curvature; });
+            enqueueScan(timestamp, cloud, timestamp + cloud->points.back().curvature / 1000.0);
+        }
     }
+
+#ifdef HAVE_LIVOX_DRIVER
+    void lidarLivoxCB(const livox_ros_driver2::msg::CustomMsg::SharedPtr msg)
+    {
+        CloudType::Ptr cloud;
+        double full_end_ms = 0.0;
+        try
+        {
+            cloud = Utils::livox2PCL(msg, m_builder_config.lidar_filter_num,
+                                     m_builder_config.lidar_min_range, m_builder_config.lidar_max_range, &full_end_ms);
+        }
+        catch (const std::exception &e)
+        {
+            RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Invalid Livox CustomMsg: %s", e.what());
+            return;
+        }
+        if (cloud->size() < 5)
+        {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Skipping scan with fewer than 5 usable points");
+            return;
+        }
+        std::stable_sort(cloud->points.begin(), cloud->points.end(),
+                         [](const PointType &p1, const PointType &p2) { return p1.curvature < p2.curvature; });
+        const double timestamp = Utils::getSec(msg->header);
+        const double end_ms = std::max<double>(full_end_ms, cloud->points.back().curvature);
+        enqueueScan(timestamp, cloud, timestamp + end_ms / 1000.0);
+    }
+#endif
 
     bool syncPackage()
     {
@@ -202,11 +307,10 @@ public:
             return false;
         if (!m_state_data.lidar_pushed)
         {
-            m_package.cloud = m_state_data.lidar_buffer.front().second;
-            std::sort(m_package.cloud->points.begin(), m_package.cloud->points.end(), [](PointType &p1, PointType &p2)
-                      { return p1.curvature < p2.curvature; });
-            m_package.cloud_start_time = m_state_data.lidar_buffer.front().first;
-            m_package.cloud_end_time = m_package.cloud_start_time + m_package.cloud->points.back().curvature / 1000.0;
+            const auto &front = m_state_data.lidar_buffer.front();
+            m_package.cloud = front.cloud;
+            m_package.cloud_start_time = front.start_time;
+            m_package.cloud_end_time = front.end_time;
             m_state_data.lidar_pushed = true;
         }
         if (m_state_data.last_imu_time < m_package.cloud_end_time)
@@ -312,16 +416,36 @@ public:
         if (m_builder->status() != BuilderStatus::MAPPING)
             return;
 
-        broadCastTF(m_tf_broadcaster, m_node_config.world_frame, m_node_config.body_frame, m_package.cloud_end_time);
+        {
+            const auto &ds = m_builder->lidar_processor()->lastDegeneracy();
+            if (ds.effect_num > 0)
+            {
+                ++m_scan_count;
+                if (ds.degenerate)
+                    ++m_degen_count;
+                m_min_lam0 = std::min(m_min_lam0, ds.lam0);
+                m_min_ratio = std::min(m_min_ratio, ds.ratio);
+                m_min_scale0 = std::min(m_min_scale0, ds.scale0);
+                if (m_scan_count % 500 == 0)
+                {
+                    const V3D t = m_kf->x().t_wi;
+                    RCLCPP_INFO(this->get_logger(),
+                                "[LIO_DEGEN] scan=%zu degen=%zu(%.1f%%) cur(lam0=%.1f lam1=%.1f r=%.3f s0=%.3f z=%.0f) t=(%+.2f,%+.2f,%+.2f)",
+                                m_scan_count, m_degen_count,
+                                100.0 * static_cast<double>(m_degen_count) / static_cast<double>(m_scan_count),
+                                ds.lam0, ds.lam1, ds.ratio, ds.scale0, ds.z_eff,
+                                t.x(), t.y(), t.z());
+                }
+            }
+        }
 
+        broadCastTF(m_tf_broadcaster, m_node_config.world_frame, m_node_config.body_frame, m_package.cloud_end_time);
         publishOdometry(m_odom_pub, m_node_config.world_frame, m_node_config.body_frame, m_package.cloud_end_time);
 
         CloudType::Ptr body_cloud = m_builder->lidar_processor()->transformCloud(m_package.cloud, m_kf->x().r_il, m_kf->x().t_il);
-
         publishCloud(m_body_cloud_pub, body_cloud, m_node_config.body_frame, m_package.cloud_end_time);
 
         CloudType::Ptr world_cloud = m_builder->lidar_processor()->transformCloud(m_package.cloud, m_builder->lidar_processor()->r_wl(), m_builder->lidar_processor()->t_wl());
-
         publishCloud(m_world_cloud_pub, world_cloud, m_node_config.world_frame, m_package.cloud_end_time);
 
         publishPath(m_path_pub, m_node_config.world_frame, m_package.cloud_end_time);
@@ -329,7 +453,10 @@ public:
 
 private:
     rclcpp::CallbackGroup::SharedPtr m_sensor_group;
-    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr m_lidar_sub;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr m_lidar_pcl2_sub;
+#ifdef HAVE_LIVOX_DRIVER
+    rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr m_lidar_livox_sub;
+#endif
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr m_imu_sub;
 
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr m_body_cloud_pub;
@@ -345,6 +472,11 @@ private:
     std::shared_ptr<IESKF> m_kf;
     std::shared_ptr<MapBuilder> m_builder;
     std::shared_ptr<tf2_ros::TransformBroadcaster> m_tf_broadcaster;
+    size_t m_scan_count = 0;
+    size_t m_degen_count = 0;
+    double m_min_lam0 = 1e9;
+    double m_min_ratio = 1.0;
+    double m_min_scale0 = 1.0;
 };
 
 int main(int argc, char **argv)

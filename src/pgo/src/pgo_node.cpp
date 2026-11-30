@@ -78,13 +78,28 @@ public:
         m_pgo_config.key_pose_delta_deg = config["key_pose_delta_deg"].as<double>();
         m_pgo_config.key_pose_delta_trans = config["key_pose_delta_trans"].as<double>();
         m_pgo_config.loop_search_radius = config["loop_search_radius"].as<double>();
+        m_pgo_config.loop_max_z_dist = config["loop_max_z_dist"].as<double>(-1.0);
         m_pgo_config.loop_time_tresh = config["loop_time_tresh"].as<double>();
-        m_pgo_config.loop_score_tresh = config["loop_score_tresh"].as<double>();
+        m_pgo_config.loop_min_travel_dist = config["loop_min_travel_dist"].as<double>(20.0);
         m_pgo_config.loop_submap_half_range = config["loop_submap_half_range"].as<int>();
+        m_pgo_config.loop_source_half_range = config["loop_source_half_range"].as<int>(3);
         m_pgo_config.submap_resolution = config["submap_resolution"].as<double>();
         m_pgo_config.min_loop_detect_duration = config["min_loop_detect_duration"].as<double>();
         m_pgo_config.loop_retry_candidates = config["loop_retry_candidates"].as<bool>(true);
-        m_pgo_config.loop_direction_mode = config["loop_direction_mode"].as<std::string>("weak100");
+        m_pgo_config.loop_max_candidates = config["loop_max_candidates"].as<int>(4);
+        m_pgo_config.loop_coarse_seed_enabled = config["loop_coarse_seed_enabled"].as<bool>(true);
+        m_pgo_config.loop_coarse_max_shift = config["loop_coarse_max_shift"].as<double>(2.4);
+        m_pgo_config.loop_coarse_min_inlier_ratio = config["loop_coarse_min_inlier_ratio"].as<double>(-1.0);
+        m_pgo_config.loop_inlier_dist = config["loop_inlier_dist"].as<double>(0.15);
+        m_pgo_config.loop_inlier_ratio_tresh = config["loop_inlier_ratio_tresh"].as<double>(0.50);
+        m_pgo_config.loop_inlier_rmse_tresh = config["loop_inlier_rmse_tresh"].as<double>(0.08);
+        m_pgo_config.odom_rot_std = config["odom_rot_std"].as<double>(0.005);
+        m_pgo_config.odom_rp_std = config["odom_rp_std"].as<double>(-1.0);
+        m_pgo_config.odom_xy_std = config["odom_xy_std"].as<double>(0.025);
+        m_pgo_config.odom_z_std = config["odom_z_std"].as<double>(0.015);
+        m_pgo_config.loop_gravity_align = config["loop_gravity_align"].as<bool>(false);
+        m_pgo_config.loop_robust_kernel = config["loop_robust_kernel"].as<bool>(true);
+        m_pgo_config.loop_robust_delta = config["loop_robust_delta"].as<double>(3.0);
         m_pgo_config.loop_view_gate_enabled = config["loop_view_gate_enabled"].as<bool>(false);
         if (m_pgo_config.loop_view_gate_enabled)
         {
@@ -105,11 +120,15 @@ public:
                     m_pgo_config.view_r_il(i, j) = r[3 * i + j];
             }
         }
-        RCLCPP_INFO(this->get_logger(), "Loop config: radius=%.2fm retry=%s direction=%s view_gate=%s",
+        RCLCPP_INFO(this->get_logger(),
+                    "Loop config: radius=%.2fm src_half=%d coarse=%s robust=%s(%.1f) view_gate=%s(%.0fdeg)",
                     m_pgo_config.loop_search_radius,
-                    m_pgo_config.loop_retry_candidates ? "true" : "false",
-                    m_pgo_config.loop_direction_mode.c_str(),
-                    m_pgo_config.loop_view_gate_enabled ? "true" : "false");
+                    m_pgo_config.loop_source_half_range,
+                    m_pgo_config.loop_coarse_seed_enabled ? "true" : "false",
+                    m_pgo_config.loop_robust_kernel ? "huber" : "off",
+                    m_pgo_config.loop_robust_delta,
+                    m_pgo_config.loop_view_gate_enabled ? "true" : "false",
+                    m_pgo_config.loop_view_max_axis_angle_deg);
     }
 
     void syncCB(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &cloud_msg, const nav_msgs::msg::Odometry::ConstSharedPtr &odom_msg)
@@ -233,9 +252,18 @@ public:
         {
             for (const auto &pair : m_pgo->pendingPairs())
             {
-                RCLCPP_INFO(this->get_logger(), "Loop accepted #%zu: source=%zu target=%zu score=%.6f cov=%s",
+                RCLCPP_INFO(this->get_logger(),
+                            "Loop accepted #%zu: source=%zu target=%zu inl=%.1f%% rmse=%.3fm seed=(%+.2f,%+.2f,%+.2f) "
+                            "corr=(%+.2f,%+.2f,%+.2f) rot=%.2fdeg(yaw=%+.2fdeg) "
+                            "wall_r=%.3f(eff=%.0f) z_pts=%zu weak=%d cov=decoupled time=%.1fms",
                             m_pgo->historyPairs().size(), pair.source_id, pair.target_id,
-                            pair.score, pair.has_covariance ? "weak100" : "score");
+                            pair.inlier_ratio * 100.0, pair.inlier_rmse,
+                            pair.coarse_shift.x(), pair.coarse_shift.y(), pair.coarse_shift.z(),
+                            pair.corr_shift.x(), pair.corr_shift.y(), pair.corr_shift.z(),
+                            pair.corr_rot_deg, pair.corr_yaw_deg,
+                            pair.cov_diag.wall_xy_ratio, pair.cov_diag.wall_eff_min,
+                            pair.cov_diag.z_supported, pair.cov_diag.weak_axes,
+                            pair.icp_ms);
             }
         }
 
@@ -266,11 +294,16 @@ public:
 
     void saveMapsCB(const std::shared_ptr<interface::srv::SaveMaps::Request> request, std::shared_ptr<interface::srv::SaveMaps::Response> response)
     {
-        if (!std::filesystem::exists(request->file_path))
+        std::error_code ec;
+        if (!std::filesystem::exists(request->file_path, ec))
         {
-            response->success = false;
-            response->message = request->file_path + " IS NOT EXISTS!";
-            return;
+            std::filesystem::create_directories(request->file_path, ec);
+            if (ec)
+            {
+                response->success = false;
+                response->message = "FAILED TO CREATE DIR: " + request->file_path + " (" + ec.message() + ")";
+                return;
+            }
         }
 
         size_t drained = 0;
@@ -302,9 +335,11 @@ public:
         std::filesystem::path p_dir(request->file_path);
         std::filesystem::path patches_dir = p_dir / "patches";
         std::filesystem::path poses_txt_path = p_dir / "poses.txt";
+        std::filesystem::path poses_raw_path = p_dir / "poses_raw.txt";
         std::filesystem::path map_path = p_dir / "map.pcd";
 
         std::ofstream txt_file;
+        std::ofstream raw_txt_file;
         if (request->save_patches)
         {
             if (std::filesystem::exists(patches_dir))
@@ -314,6 +349,10 @@ public:
                 std::filesystem::remove(poses_txt_path);
             txt_file.open(poses_txt_path);
             txt_file << std::setprecision(12);
+            if (std::filesystem::exists(poses_raw_path))
+                std::filesystem::remove(poses_raw_path);
+            raw_txt_file.open(poses_raw_path);
+            raw_txt_file << std::setprecision(12);
             RCLCPP_INFO(this->get_logger(), "Patches Path: %s", patches_dir.string().c_str());
         }
         RCLCPP_INFO(this->get_logger(), "SAVE MAP TO %s (keyframes=%zu, loops=%zu)",
@@ -331,6 +370,9 @@ public:
                 Eigen::Quaterniond q(m_pgo->keyPoses()[i].r_global);
                 V3D t = m_pgo->keyPoses()[i].t_global;
                 txt_file << patch_name << " " << t.x() << " " << t.y() << " " << t.z() << " " << q.w() << " " << q.x() << " " << q.y() << " " << q.z() << '\n';
+                Eigen::Quaterniond ql(m_pgo->keyPoses()[i].r_local);
+                V3D tl = m_pgo->keyPoses()[i].t_local;
+                raw_txt_file << patch_name << " " << tl.x() << " " << tl.y() << " " << tl.z() << " " << ql.w() << " " << ql.x() << " " << ql.y() << " " << ql.z() << '\n';
             }
             CloudType::Ptr world_cloud(new CloudType);
             pcl::transformPointCloud(*body_cloud, *world_cloud, m_pgo->keyPoses()[i].t_global, Eigen::Quaterniond(m_pgo->keyPoses()[i].r_global));
@@ -338,6 +380,8 @@ public:
         }
         if (txt_file.is_open())
             txt_file.close();
+        if (raw_txt_file.is_open())
+            raw_txt_file.close();
         pcl::io::savePCDFileBinary(map_path.string(), *ret);
         RCLCPP_INFO(this->get_logger(), "SAVED MAP: points=%zu", ret->size());
         response->success = true;

@@ -1,0 +1,39 @@
+# ROS2 Livox MID-360 backend PGO configuration (isolated from pgo_d1r.yaml).
+cloud_topic: /fastlio2/body_cloud
+odom_topic: /fastlio2/lio_odom
+map_frame: map
+local_frame: odom
+
+# Submap + 2-stage GICP + Z/XY-decoupled covariance + Huber PGO tuned for 360-deg MID-360.
+key_pose_delta_deg: 10
+key_pose_delta_trans: 0.5
+loop_search_radius: 3.0
+loop_max_z_dist: 1.2
+loop_time_tresh: 25.0
+loop_min_travel_dist: 25.0
+loop_submap_half_range: 5
+loop_source_half_range: 3
+submap_resolution: 0.15
+min_loop_detect_duration: 1.5
+loop_retry_candidates: true
+loop_max_candidates: 4
+
+# Z-probe + 2-stage GICP & high-confidence fallback XY coarse seed.
+loop_coarse_seed_enabled: true
+loop_coarse_max_shift: 1.8
+loop_coarse_min_inlier_ratio: 0.72
+loop_inlier_dist: 0.15
+loop_inlier_ratio_tresh: 0.55
+loop_inlier_rmse_tresh: 0.08
+
+# Per-keyframe odometry noise std devs & gravity-locked 4-DOF multi-floor loop closure.
+odom_rot_std: 0.003
+odom_rp_std: 0.0005
+odom_xy_std: 0.018
+odom_z_std: 0.010
+loop_gravity_align: true
+loop_robust_kernel: true
+loop_robust_delta: 3.0
+
+# Disable forward-FOV gate for 360-degree MID-360.
+loop_view_gate_enabled: false

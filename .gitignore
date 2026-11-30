@@ -4,7 +4,7 @@ install/
 log/
 log_latest/
 
-# Runtime output
+# Runtime output & datasets
 mapping_runs/
 example_output/
 *.bag
@@ -15,6 +15,9 @@ example_output/
 *.bin
 *.jsonl
 ros_logs/
+
+# Local AI agent skills / tooling
+.agents/
 
 # Python and editor cache
 __pycache__/

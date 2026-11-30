@@ -5,7 +5,9 @@
 #include <pcl/point_cloud.h>
 #include <std_msgs/msg/header.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
-
+#ifdef HAVE_LIVOX_DRIVER
+#include <livox_ros_driver2/msg/custom_msg.hpp>
+#endif
 #include <builtin_interfaces/msg/time.hpp>
 
 #define RESET "\033[0m"
@@ -21,9 +23,17 @@
 class Utils
 {
 public:
-    // static pcl::PointCloud<pcl::PointXYZ>::Ptr convertToPCL(const sensor_msgs::msg::PointCloud2 &msg);
-    // static sensor_msgs::msg::PointCloud2 convertToROS(const pcl::PointCloud<pcl::PointXYZ>::Ptr &cloud);
     static double getSec(std_msgs::msg::Header &header);
-    static pcl::PointCloud<pcl::PointXYZINormal>::Ptr seyond2PCL(const sensor_msgs::msg::PointCloud2::SharedPtr msg, int filter_num, double min_range = 0.5, double max_range = 20.0);
-    static builtin_interfaces::msg::Time getTime(const double& sec);
+    static pcl::PointCloud<pcl::PointXYZINormal>::Ptr seyond2PCL(
+        const sensor_msgs::msg::PointCloud2::SharedPtr msg, int filter_num,
+        double min_range = 0.5, double max_range = 20.0);
+    static pcl::PointCloud<pcl::PointXYZINormal>::Ptr livoxPCL2(
+        const sensor_msgs::msg::PointCloud2::SharedPtr msg, int filter_num,
+        double min_range = 0.5, double max_range = 20.0, double *full_end_ms = nullptr);
+#ifdef HAVE_LIVOX_DRIVER
+    static pcl::PointCloud<pcl::PointXYZINormal>::Ptr livox2PCL(
+        const livox_ros_driver2::msg::CustomMsg::SharedPtr msg, int filter_num,
+        double min_range = 0.5, double max_range = 20.0, double *full_end_ms = nullptr);
+#endif
+    static builtin_interfaces::msg::Time getTime(const double &sec);
 };

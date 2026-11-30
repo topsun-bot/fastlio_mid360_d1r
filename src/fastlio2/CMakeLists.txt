@@ -29,6 +29,7 @@ find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(livox_ros_driver2 QUIET)
 
 find_package(OpenMP QUIET)
 find_package(PCL REQUIRED)
@@ -49,7 +50,15 @@ set(SRC_LIST src/map_builder/commons.cpp
              src/utils.cpp)
 
 add_executable(lio_node src/lio_node.cpp ${SRC_LIST})
-ament_target_dependencies(lio_node rclcpp std_msgs tf2 tf2_ros nav_msgs sensor_msgs pcl_conversions geometry_msgs)
+set(LIO_ROS_DEPS rclcpp std_msgs tf2 tf2_ros nav_msgs sensor_msgs pcl_conversions geometry_msgs)
+if(livox_ros_driver2_FOUND)
+  target_compile_definitions(lio_node PRIVATE HAVE_LIVOX_DRIVER)
+  list(APPEND LIO_ROS_DEPS livox_ros_driver2)
+  message(STATUS "Building fastlio2 with Livox CustomMsg support")
+else()
+  message(STATUS "livox_ros_driver2 not found; building PointCloud2 modes only")
+endif()
+ament_target_dependencies(lio_node ${LIO_ROS_DEPS})
 target_link_libraries(lio_node
   Sophus::Sophus
   yaml-cpp

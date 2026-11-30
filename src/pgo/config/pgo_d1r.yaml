@@ -1,0 +1,43 @@
+# ROS2 Seyond D1-R backend PGO configuration (isolated from pgo_mid360.yaml).
+cloud_topic: /fastlio2/body_cloud
+odom_topic: /fastlio2/lio_odom
+map_frame: map
+local_frame: odom
+
+# Submap + 2-stage GICP + Z/XY-decoupled covariance + Huber PGO.
+key_pose_delta_deg: 10
+key_pose_delta_trans: 0.5
+loop_search_radius: 4.0
+loop_time_tresh: 60.0
+loop_min_travel_dist: 20.0
+loop_submap_half_range: 5
+loop_source_half_range: 3
+submap_resolution: 0.15
+min_loop_detect_duration: 5.0
+loop_retry_candidates: true
+loop_max_candidates: 4
+
+# Coarse-seed + 2-stage GICP acceptance thresholds.
+loop_coarse_seed_enabled: true
+loop_coarse_max_shift: 2.4
+loop_inlier_dist: 0.15
+loop_inlier_ratio_tresh: 0.50
+loop_inlier_rmse_tresh: 0.08
+
+# Per-keyframe odometry noise std devs (rad, m, m) and robust loop kernel.
+odom_rot_std: 0.004
+odom_xy_std: 0.022
+odom_z_std: 0.012
+loop_robust_kernel: true
+loop_robust_delta: 3.0
+
+# D1-R forward-view candidate gate (140x100 deg nominal FOV).
+loop_view_gate_enabled: true
+loop_view_min_fraction: 0.5
+loop_view_max_axis_angle_deg: 95.0
+view_horizontal_fov_deg: 140.0
+view_vertical_fov_deg: 100.0
+view_min_range_m: 0.1
+view_max_range_m: 50.0
+view_r_il: [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0]
+view_t_il: [0.0, 0.0, 0.0]

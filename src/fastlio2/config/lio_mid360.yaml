@@ -1,0 +1,51 @@
+# ROS2 Livox MID-360 frontend configuration.
+# lidar_type: "livox" (CustomMsg, xfer_format=1) or "livox_pcl2" (PointCloud2, xfer_format=0).
+lidar_type: livox
+imu_topic: /livox/imu
+lidar_topic: /livox/lidar
+imu_reliable: true
+lidar_reliable: true
+lidar_queue_size: 100
+body_frame: body
+world_frame: odom
+print_time_cost: false
+
+# Livox MID-360 frontend parameters (isolated from lio_d1r.yaml).
+lidar_filter_num: 6
+lidar_min_range: 0.5
+lidar_max_range: 30.0
+scan_resolution: 0.15
+map_resolution: 0.30
+cube_len: 300.0
+det_range: 60.0
+move_thresh: 1.5
+na: 0.01
+ng: 0.01
+nba: 0.0001
+nbg: 0.0001
+imu_init_num: 100
+imu_init_acc_std_max: 0.5
+imu_init_gyro_std_max: 0.05
+near_search_num: 5
+ieskf_max_iter: 5
+gravity_align: true
+esti_il: false
+
+# Livox MID-360 factory LiDAR-to-IMU extrinsics.
+r_il: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+t_il: [-0.011, -0.02329, 0.04412]
+lidar_cov_inv: 1000.0
+
+# Keep full 360-deg planar wall authority for MID-360.
+degen_enable: false
+degen_wall_nz_max: 0.50
+degen_min_eig: 45.0
+degen_ratio_thresh: 0.12
+degen_min_scale: 0.10
+
+# Livox driver publishes linear acceleration in g; static IMU init calibrates exact local |g|.
+imu_acc_scale: 9.81
+
+# Retain all downsampled 360-deg scan points (all / normal).
+sample_mode: all
+sample_budget: 1500

@@ -1,4 +1,6 @@
 #include "lidar_processor.h"
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 LidarProcessor::LidarProcessor(Config &config, std::shared_ptr<IESKF> kf) : m_config(config), m_kf(kf)
@@ -220,6 +222,31 @@ void LidarProcessor::updateLossFunc(State &state, SharedState &share_data)
         }
     }
 
+    // Measure true physical scene geometry (Z vs horizontal walls) BEFORE normal-bin
+    // observation sampling equalizes the 42 normal histogram buckets.
+    M2D H_xy_raw = M2D::Zero();
+    double z_eff_raw = 0.0;
+    for (int i = 0; i < size; ++i)
+    {
+        if (!m_point_selected_flag[i])
+            continue;
+        const auto &n = m_norm_vec->points[i];
+        const double abs_nz = std::fabs(static_cast<double>(n.z));
+        if (abs_nz >= 0.7)
+        {
+            z_eff_raw += static_cast<double>(n.z) * static_cast<double>(n.z);
+        }
+        else if (abs_nz < m_config.degen_wall_nz_max)
+        {
+            const double nx = static_cast<double>(n.x);
+            const double ny = static_cast<double>(n.y);
+            H_xy_raw(0, 0) += nx * nx;
+            H_xy_raw(0, 1) += nx * ny;
+            H_xy_raw(1, 1) += ny * ny;
+        }
+    }
+    H_xy_raw(1, 0) = H_xy_raw(0, 1);
+
     const bool use_sampling_mask = (m_sample_mode != lidar_observation_sampling::Mode::All);
     if (use_sampling_mask)
     {
@@ -233,15 +260,11 @@ void LidarProcessor::updateLossFunc(State &state, SharedState &share_data)
             const auto &p = m_cloud_down_lidar->points[i];
             const auto &n = m_norm_vec->points[i];
             const V3D point_l(p.x, p.y, p.z), normal_w(n.x, n.y, n.z);
-            const V3D point_i = state.r_il * point_l + state.t_il;
             Candidate c;
             c.query_index = static_cast<uint32_t>(i);
-            c.body_point = point_i;
+            c.body_point = state.r_il * point_l + state.t_il;
             c.body_normal = state.r_wi.transpose() * normal_w;
-            const Eigen::Matrix<double, 1, 3> b = -normal_w.transpose() * state.r_wi * Sophus::SO3d::hat(point_i);
-            c.normalized_j.head<3>() = b.transpose() / ROTATION_LENGTH_M;
-            c.normalized_j.tail<3>() = normal_w;
-            if (!c.body_point.allFinite() || !c.body_normal.allFinite() || !c.normalized_j.allFinite())
+            if (!c.body_point.allFinite() || !c.body_normal.allFinite())
                 continue;
             candidates.push_back(c);
         }
@@ -269,8 +292,10 @@ void LidarProcessor::updateLossFunc(State &state, SharedState &share_data)
         return;
     }
     share_data.valid = true;
-    share_data.H.setZero();
-    share_data.b.setZero();
+    M12D H_vert = M12D::Zero();
+    V12D b_vert = V12D::Zero();
+    M12D H_horiz = M12D::Zero();
+    V12D b_horiz = V12D::Zero();
     Eigen::Matrix<double, 1, 12> J;
     for (int i = 0; i < effect_feat_num; i++)
     {
@@ -279,6 +304,7 @@ void LidarProcessor::updateLossFunc(State &state, SharedState &share_data)
         const PointType &norm_p = m_effect_norm_vec->points[i];
         Eigen::Vector3d laser_p_vec(laser_p.x, laser_p.y, laser_p.z);
         Eigen::Vector3d norm_vec(norm_p.x, norm_p.y, norm_p.z);
+
         Eigen::Matrix<double, 1, 3> B = -norm_vec.transpose() * state.r_wi * Sophus::SO3d::hat(state.r_il * laser_p_vec + state.t_il);
         J.block<1, 3>(0, 0) = B;
         J.block<1, 3>(0, 3) = norm_vec.transpose();
@@ -289,9 +315,77 @@ void LidarProcessor::updateLossFunc(State &state, SharedState &share_data)
             J.block<1, 3>(0, 6) = C;
             J.block<1, 3>(0, 9) = D;
         }
-        share_data.H += J.transpose() * m_config.lidar_cov_inv * J;
-        share_data.b += J.transpose() * m_config.lidar_cov_inv * norm_p.intensity;
+        const double weight = m_config.lidar_cov_inv;
+        // Decouple vertical surfaces (floor/ceiling/ramps, |n_z| >= 0.7) from horizontal walls
+        // so horizontal Schur damping never weakens Z/pitch constraints on outdoor ramps.
+        if (std::fabs(norm_vec.z()) >= 0.7)
+        {
+            H_vert.noalias() += J.transpose() * weight * J;
+            b_vert.noalias() += J.transpose() * (weight * norm_p.intensity);
+        }
+        else
+        {
+            H_horiz.noalias() += J.transpose() * weight * J;
+            b_horiz.noalias() += J.transpose() * (weight * norm_p.intensity);
+        }
     }
+
+    Eigen::SelfAdjointEigenSolver<M2D> eig(H_xy_raw);
+    DegeneracyStats stats;
+    stats.z_eff = z_eff_raw;
+    stats.effect_num = effect_feat_num;
+    if (eig.info() == Eigen::Success)
+    {
+        stats.lam0 = std::max(0.0, eig.eigenvalues()(0));
+        stats.lam1 = std::max(0.0, eig.eigenvalues()(1));
+        stats.ratio = (stats.lam1 > 1e-6) ? (stats.lam0 / stats.lam1) : 0.0;
+    }
+
+    if (m_config.degen_enable && eig.info() == Eigen::Success)
+    {
+        const double min_eig = std::max(1.0, m_config.degen_min_eig);
+        const double ratio_th = std::max(1e-3, m_config.degen_ratio_thresh);
+        const double s_min = std::clamp(m_config.degen_min_scale, 1e-4, 1.0);
+
+        const double f_abs0 = std::clamp(stats.lam0 / min_eig, 0.0, 1.0);
+        const double f_ratio = std::clamp(stats.ratio / ratio_th, 0.0, 1.0);
+        // Never dampen a horizontal axis that already has plenty of real perpendicular walls (>= 2*min_eig).
+        const double f_strong = std::clamp((stats.lam0 - min_eig) / min_eig, 0.0, 1.0);
+        const double f_ratio_eff = f_ratio + f_strong * (1.0 - f_ratio);
+        const double c0 = std::min(f_abs0, f_ratio_eff);
+        stats.scale0 = s_min + (1.0 - s_min) * (c0 * c0);
+
+        const double f_abs1 = std::clamp(stats.lam1 / min_eig, 0.0, 1.0);
+        stats.scale1 = s_min + (1.0 - s_min) * (f_abs1 * f_abs1);
+        stats.degenerate = (stats.scale0 < 0.99 || stats.scale1 < 0.99);
+
+        // Exact rank-1 Schur-complement attenuation applied strictly to horizontal wall block
+        // (H_horiz, b_horiz), preserving full floor/ceiling/ramp Z + roll/pitch authority in H_vert.
+        auto applySchurDamping = [&](const V2D &v_xy, double scale) {
+            if (scale >= 0.9999)
+                return;
+            V12D e = V12D::Zero();
+            e(3) = v_xy.x();
+            e(4) = v_xy.y();
+            const V12D q = H_horiz * e;
+            const double h_axis = e.dot(q);
+            if (h_axis <= 1e-9)
+                return;
+            const double g_axis = e.dot(b_horiz);
+            const double alpha = (1.0 - scale) / h_axis;
+            H_horiz.noalias() -= alpha * (q * q.transpose());
+            b_horiz.noalias() -= (alpha * g_axis) * q;
+        };
+
+        applySchurDamping(eig.eigenvectors().col(0), stats.scale0);
+        applySchurDamping(eig.eigenvectors().col(1), stats.scale1);
+    }
+
+    share_data.H = H_vert + H_horiz;
+    share_data.b = b_vert + b_horiz;
+    if (stats.degenerate)
+        share_data.H = 0.5 * (share_data.H + share_data.H.transpose());
+    m_last_degen = stats;
 }
 
 CloudType::Ptr LidarProcessor::transformCloud(CloudType::Ptr inp, const M3D &r, const V3D &t)
