@@ -1,4 +1,5 @@
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -45,17 +46,27 @@ public:
         RCLCPP_INFO(this->get_logger(), "PGO node started");
         loadParameters();
         m_pgo = std::make_shared<SimplePGO>(m_pgo_config);
+
+        // Isolate sensor ingestion (syncCB) from heavy PGO/GICP/saveMaps work so callbacks never stall each other.
+        m_io_group = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+        m_pgo_group = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+        rclcpp::SubscriptionOptions io_sub_opts;
+        io_sub_opts.callback_group = m_io_group;
+
         rclcpp::QoS qos = rclcpp::QoS(1000);
-        m_cloud_sub.subscribe(this, m_node_config.cloud_topic, qos.get_rmw_qos_profile());
-        m_odom_sub.subscribe(this, m_node_config.odom_topic, qos.get_rmw_qos_profile());
+        m_cloud_sub.subscribe(this, m_node_config.cloud_topic, qos.get_rmw_qos_profile(), io_sub_opts);
+        m_odom_sub.subscribe(this, m_node_config.odom_topic, qos.get_rmw_qos_profile(), io_sub_opts);
         m_loop_marker_pub = this->create_publisher<visualization_msgs::msg::MarkerArray>("/pgo/loop_markers", 10000);
         m_tf_broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(*this);
         m_sync = std::make_shared<message_filters::Synchronizer<message_filters::sync_policies::ExactTime<sensor_msgs::msg::PointCloud2, nav_msgs::msg::Odometry>>>(
             message_filters::sync_policies::ExactTime<sensor_msgs::msg::PointCloud2, nav_msgs::msg::Odometry>(1000),
             m_cloud_sub, m_odom_sub);
         m_sync->registerCallback(std::bind(&PGONode::syncCB, this, std::placeholders::_1, std::placeholders::_2));
-        m_timer = this->create_wall_timer(50ms, std::bind(&PGONode::timerCB, this));
-        m_save_map_srv = this->create_service<interface::srv::SaveMaps>("/pgo/save_maps", std::bind(&PGONode::saveMapsCB, this, std::placeholders::_1, std::placeholders::_2));
+        m_timer = this->create_wall_timer(50ms, std::bind(&PGONode::timerCB, this), m_pgo_group);
+        m_save_map_srv = this->create_service<interface::srv::SaveMaps>(
+            "/pgo/save_maps",
+            std::bind(&PGONode::saveMapsCB, this, std::placeholders::_1, std::placeholders::_2),
+            rmw_qos_profile_services_default, m_pgo_group);
     }
 
     void loadParameters()
@@ -133,7 +144,6 @@ public:
 
     void syncCB(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &cloud_msg, const nav_msgs::msg::Odometry::ConstSharedPtr &odom_msg)
     {
-        std::lock_guard<std::mutex> lock(m_state.message_mutex);
         CloudWithPose cp;
         cp.pose.setTime(cloud_msg->header.stamp.sec, cloud_msg->header.stamp.nanosec);
         if (cp.pose.second < m_state.last_message_time)
@@ -143,6 +153,7 @@ public:
         }
         m_state.last_message_time = cp.pose.second;
 
+        // Deserialize PCL cloud outside message_mutex so timerCB/saveMapsCB never contend on conversion.
         cp.pose.r = Eigen::Quaterniond(odom_msg->pose.pose.orientation.w,
                                        odom_msg->pose.pose.orientation.x,
                                        odom_msg->pose.pose.orientation.y,
@@ -151,7 +162,9 @@ public:
         cp.pose.t = V3D(odom_msg->pose.pose.position.x, odom_msg->pose.pose.position.y, odom_msg->pose.pose.position.z);
         cp.cloud = CloudType::Ptr(new CloudType);
         pcl::fromROSMsg(*cloud_msg, *cp.cloud);
-        m_state.cloud_buffer.push(cp);
+
+        std::lock_guard<std::mutex> lock(m_state.message_mutex);
+        m_state.cloud_buffer.push(std::move(cp));
     }
 
     void sendBroadCastTF(builtin_interfaces::msg::Time &time)
@@ -393,6 +406,8 @@ private:
     Config m_pgo_config;
     NodeState m_state;
     std::shared_ptr<SimplePGO> m_pgo;
+    rclcpp::CallbackGroup::SharedPtr m_io_group;
+    rclcpp::CallbackGroup::SharedPtr m_pgo_group;
     rclcpp::TimerBase::SharedPtr m_timer;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr m_loop_marker_pub;
     rclcpp::Service<interface::srv::SaveMaps>::SharedPtr m_save_map_srv;
@@ -405,7 +420,12 @@ private:
 int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
-    rclcpp::spin(std::make_shared<PGONode>());
+    auto node = std::make_shared<PGONode>();
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 2);
+    executor.add_node(node);
+    executor.spin();
+    executor.remove_node(node);
+    node.reset();
     rclcpp::shutdown();
     return 0;
 }
