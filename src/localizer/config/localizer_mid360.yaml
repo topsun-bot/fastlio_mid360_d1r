@@ -1,0 +1,50 @@
+# ROS2 Livox MID-360 map-based localizer configuration (isolated from localizer_d1r.yaml).
+cloud_topic: /fastlio2/body_cloud
+odom_topic: /fastlio2/lio_odom
+initialpose_topic: /initialpose
+map_frame: map
+local_frame: odom
+body_frame: livox_frame
+
+# Continuous 1 Hz GICP tracking + 3-frame (~0.3 s) sliding scan accumulation for 360-deg FOV.
+update_hz: 1.0
+scan_accumulate_frames: 3
+offset_smooth_alpha: 0.6
+path_min_dist: 0.2
+
+# Interpret relocalize / RViz /initialpose as upright map poses combined with live LIO gravity tilt.
+upright_initial_pose: true
+initial_z: 0.0
+sensor_r_il: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+# Coarse-to-fine 2-stage GICP parameters (target KD-trees built once on map load).
+rough_scan_resolution: 0.25
+rough_map_resolution: 0.25
+rough_max_corresp: 1.5
+rough_reloc_max_corresp: 2.5
+rough_max_iteration: 15
+
+refine_scan_resolution: 0.15
+refine_map_resolution: 0.15
+refine_max_corresp: 0.5
+refine_max_iteration: 30
+
+map_pub_resolution: 0.25
+
+# Inlier verification, relocalization multi-yaw retry, tracking jump guard, and 4-DOF gravity lock.
+inlier_dist: 0.20
+min_inlier_ratio: 0.45
+max_inlier_rmse: 0.13
+reloc_min_inlier_ratio: 0.45
+reloc_max_inlier_rmse: 0.12
+
+reloc_yaw_search_deg: 45.0
+reloc_yaw_step_deg: 15.0
+
+max_tracking_trans_jump: 1.5
+max_tracking_z_jump: 0.6
+max_tracking_rot_jump_deg: 15.0
+max_reloc_trans_jump: 4.0
+max_reloc_rot_jump_deg: 60.0
+
+gravity_align_update: true

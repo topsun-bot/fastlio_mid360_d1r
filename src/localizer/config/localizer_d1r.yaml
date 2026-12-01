@@ -1,0 +1,52 @@
+# ROS2 Seyond D1-R map-based localizer configuration (isolated from localizer_mid360.yaml).
+cloud_topic: /fastlio2/body_cloud
+odom_topic: /fastlio2/lio_odom
+initialpose_topic: /initialpose
+map_frame: map
+local_frame: odom
+body_frame: d1r_imu
+
+# Continuous 1 Hz GICP tracking + 5-frame (~0.5 s) sliding scan accumulation for forward 140x100 deg FOV.
+update_hz: 1.0
+scan_accumulate_frames: 5
+offset_smooth_alpha: 0.6
+path_min_dist: 0.2
+
+# Interpret relocalize / RViz /initialpose as upright map poses; combine with LIO gravity attitude
+# so inverted IMU mounting (D1-R) needs no manual 180-deg roll offset.
+upright_initial_pose: true
+initial_z: 0.0
+# Keep sensor_r_il consistent with lio_d1r.yaml (unit-specific calibrated extrinsic; revert to diag(1,-1,-1) if switching D1-R units).
+sensor_r_il: [0.999590381627, -0.028614895469, -0.000506671580, -0.028618946422, -0.999321008471, -0.023205127333, 0.000157684739, 0.023210122493, -0.999730596386]
+
+# Coarse-to-fine 2-stage GICP parameters (target KD-trees built once on map load).
+rough_scan_resolution: 0.30
+rough_map_resolution: 0.30
+rough_max_corresp: 1.5
+rough_reloc_max_corresp: 2.5
+rough_max_iteration: 15
+
+refine_scan_resolution: 0.15
+refine_map_resolution: 0.15
+refine_max_corresp: 0.5
+refine_max_iteration: 30
+
+map_pub_resolution: 0.25
+
+# Inlier verification, relocalization multi-yaw retry, tracking jump guard, and 4-DOF gravity lock.
+inlier_dist: 0.20
+min_inlier_ratio: 0.45
+max_inlier_rmse: 0.12
+reloc_min_inlier_ratio: 0.45
+reloc_max_inlier_rmse: 0.12
+
+reloc_yaw_search_deg: 45.0
+reloc_yaw_step_deg: 15.0
+
+max_tracking_trans_jump: 1.5
+max_tracking_z_jump: 0.6
+max_tracking_rot_jump_deg: 15.0
+max_reloc_trans_jump: 4.0
+max_reloc_rot_jump_deg: 60.0
+
+gravity_align_update: true

@@ -9,4 +9,5 @@ repository root. Modifications in this repository include dual-sensor support
 and isolated configurations for Livox MID-360 and Seyond D1-R, static gravity
 magnitude self-calibration, 42-bin normal-balanced observation sampling,
 two-stage submap GICP loop closure, horizontal/vertical decoupled covariance,
-and gravity-aligned multi-floor pose graph optimization.
+and gravity-aligned multi-floor pose graph optimization, as well as a dual-sensor
+GICP prior-map localizer with upright initial-pose alignment and RViz /initialpose support.
