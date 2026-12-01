@@ -7,7 +7,7 @@ local_frame: odom
 # Submap + 2-stage GICP + Z/XY-decoupled covariance + Huber PGO.
 key_pose_delta_deg: 10
 key_pose_delta_trans: 0.5
-loop_search_radius: 4.0
+loop_search_radius: 5.5
 loop_time_tresh: 60.0
 loop_min_travel_dist: 20.0
 loop_submap_half_range: 5
@@ -19,15 +19,18 @@ loop_max_candidates: 4
 
 # Coarse-seed + 2-stage GICP acceptance thresholds.
 loop_coarse_seed_enabled: true
-loop_coarse_max_shift: 2.4
+loop_coarse_max_shift: 4.5
+loop_coarse_min_inlier_ratio: 0.60
 loop_inlier_dist: 0.15
 loop_inlier_ratio_tresh: 0.50
 loop_inlier_rmse_tresh: 0.08
 
-# Per-keyframe odometry noise std devs (rad, m, m) and robust loop kernel.
+# Per-keyframe odometry noise std devs (rad, m, m) & gravity-locked 4-DOF loop closure.
 odom_rot_std: 0.004
+odom_rp_std: 0.0005
 odom_xy_std: 0.022
 odom_z_std: 0.012
+loop_gravity_align: true
 loop_robust_kernel: true
 loop_robust_delta: 3.0
 
@@ -39,5 +42,6 @@ view_horizontal_fov_deg: 140.0
 view_vertical_fov_deg: 100.0
 view_min_range_m: 0.1
 view_max_range_m: 50.0
-view_r_il: [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0]
+# Keep view_r_il consistent with lio_d1r.yaml (unit-specific calibrated extrinsic; revert to diag(1,-1,-1) if switching D1-R units).
+view_r_il: [0.999590381627, -0.028614895469, -0.000506671580, -0.028618946422, -0.999321008471, -0.023205127333, 0.000157684739, 0.023210122493, -0.999730596386]
 view_t_il: [0.0, 0.0, 0.0]

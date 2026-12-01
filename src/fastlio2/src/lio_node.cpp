@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <vector>
 #include <queue>
@@ -33,6 +34,8 @@ struct NodeConfig
     std::string lidar_type = "seyond";
     std::string imu_topic = "/iv_imu";
     double imu_acc_scale = 1.0;
+    // Seconds: positive means raw gyro lags accel/lidar, so gyro at t is sampled at t + offset.
+    double imu_gyro_time_offset = 0.0;
     bool imu_reliable = true;
     int imu_queue_size = 5000;
     std::string lidar_topic = "/iv_points";
@@ -57,6 +60,7 @@ struct StateData
     double last_lidar_time = -1.0;
     double last_imu_time = -1.0;
     std::deque<IMUData> imu_buffer;
+    std::deque<std::pair<double, V3D>> raw_gyro_buffer;
     std::deque<BufferedScan> lidar_buffer;
     nav_msgs::msg::Path path;
 };
@@ -155,6 +159,7 @@ public:
         m_node_config.lidar_type = config["lidar_type"].as<std::string>("seyond");
         m_node_config.imu_topic = config["imu_topic"].as<std::string>();
         m_node_config.imu_acc_scale = config["imu_acc_scale"].as<double>(1.0);
+        m_node_config.imu_gyro_time_offset = config["imu_gyro_time_offset"].as<double>(0.0);
         m_node_config.imu_reliable = config["imu_reliable"].as<bool>(true);
         m_node_config.imu_queue_size = config["imu_queue_size"].as<int>(5000);
         m_node_config.lidar_topic = config["lidar_topic"].as<std::string>();
@@ -188,6 +193,13 @@ public:
         std::vector<double> r_il_vec = config["r_il"].as<std::vector<double>>();
         m_builder_config.t_il << t_il_vec[0], t_il_vec[1], t_il_vec[2];
         m_builder_config.r_il << r_il_vec[0], r_il_vec[1], r_il_vec[2], r_il_vec[3], r_il_vec[4], r_il_vec[5], r_il_vec[6], r_il_vec[7], r_il_vec[8];
+        // Re-orthogonalize YAML r_il to machine precision so decimal rounding cannot trip Sophus::SO3d checks.
+        if (m_builder_config.r_il.determinant() > 0.0 &&
+            (m_builder_config.r_il.transpose() * m_builder_config.r_il - M3D::Identity()).norm() < 1e-3)
+        {
+            Eigen::JacobiSVD<M3D> svd(m_builder_config.r_il, Eigen::ComputeFullU | Eigen::ComputeFullV);
+            m_builder_config.r_il = svd.matrixU() * svd.matrixV().transpose();
+        }
         m_builder_config.lidar_cov_inv = config["lidar_cov_inv"].as<double>();
         m_builder_config.degen_enable = config["degen_enable"].as<bool>(true);
         m_builder_config.degen_wall_nz_max = config["degen_wall_nz_max"].as<double>(0.50);
@@ -196,9 +208,10 @@ public:
         m_builder_config.degen_min_scale = config["degen_min_scale"].as<double>(0.10);
         m_builder_config.sample_mode = config["sample_mode"].as<std::string>("normal");
         m_builder_config.sample_budget = config["sample_budget"].as<int>(1500);
-        RCLCPP_INFO(this->get_logger(), "Sensor config: lidar_type=%s lidar_topic=%s imu_topic=%s acc_scale=%.4f",
+        RCLCPP_INFO(this->get_logger(), "Sensor config: lidar_type=%s lidar_topic=%s imu_topic=%s acc_scale=%.4f gyro_dt=%.4fs",
                     m_node_config.lidar_type.c_str(), m_node_config.lidar_topic.c_str(),
-                    m_node_config.imu_topic.c_str(), m_node_config.imu_acc_scale);
+                    m_node_config.imu_topic.c_str(), m_node_config.imu_acc_scale,
+                    m_node_config.imu_gyro_time_offset);
         RCLCPP_INFO(this->get_logger(), "Observation sampling: mode=%s budget=%d | degen=%s(eig=%.0f ratio=%.2f s_min=%.3f)",
                     m_builder_config.sample_mode.c_str(), m_builder_config.sample_budget,
                     m_builder_config.degen_enable ? "on" : "off",
@@ -214,11 +227,19 @@ public:
         {
             RCLCPP_WARN(this->get_logger(), "IMU Message is out of order");
             std::deque<IMUData>().swap(m_state_data.imu_buffer);
+            std::deque<std::pair<double, V3D>>().swap(m_state_data.raw_gyro_buffer);
         }
+        const V3D gyro(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z);
         m_state_data.imu_buffer.emplace_back(
             V3D(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z) * m_node_config.imu_acc_scale,
-            V3D(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z),
+            gyro,
             timestamp);
+        if (std::fabs(m_node_config.imu_gyro_time_offset) > 1e-9)
+        {
+            m_state_data.raw_gyro_buffer.emplace_back(timestamp, gyro);
+            while (m_state_data.raw_gyro_buffer.size() > 10000)
+                m_state_data.raw_gyro_buffer.pop_front();
+        }
         m_state_data.last_imu_time = timestamp;
     }
 
@@ -300,6 +321,24 @@ public:
     }
 #endif
 
+    V3D sampleRawGyroLocked(double t_query) const
+    {
+        const auto &buf = m_state_data.raw_gyro_buffer;
+        if (buf.empty())
+            return V3D::Zero();
+        auto it = std::lower_bound(buf.begin(), buf.end(), t_query,
+                                   [](const std::pair<double, V3D> &s, double t) { return s.first < t; });
+        if (it == buf.begin())
+            return it->second;
+        if (it == buf.end())
+            return buf.back().second;
+        const auto &s0 = *(it - 1);
+        const auto &s1 = *it;
+        const double denom = std::max(1e-9, s1.first - s0.first);
+        const double alpha = std::clamp((t_query - s0.first) / denom, 0.0, 1.0);
+        return (1.0 - alpha) * s0.second + alpha * s1.second;
+    }
+
     bool syncPackage()
     {
         std::lock_guard<std::mutex> lock(m_state_data.input_mutex);
@@ -313,14 +352,26 @@ public:
             m_package.cloud_end_time = front.end_time;
             m_state_data.lidar_pushed = true;
         }
-        if (m_state_data.last_imu_time < m_package.cloud_end_time)
+        const double gyro_offset = m_node_config.imu_gyro_time_offset;
+        const bool shift_gyro = (std::fabs(gyro_offset) > 1e-9);
+        const double required_imu_time = m_package.cloud_end_time + std::max(0.0, gyro_offset);
+        if (m_state_data.last_imu_time < required_imu_time)
             return false;
 
         Vec<IMUData>().swap(m_package.imus);
         while (!m_state_data.imu_buffer.empty() && m_state_data.imu_buffer.front().time < m_package.cloud_end_time)
         {
-            m_package.imus.emplace_back(m_state_data.imu_buffer.front());
+            IMUData sample = m_state_data.imu_buffer.front();
+            if (shift_gyro)
+                sample.gyro = sampleRawGyroLocked(sample.time + gyro_offset);
+            m_package.imus.emplace_back(sample);
             m_state_data.imu_buffer.pop_front();
+        }
+        if (shift_gyro)
+        {
+            const double keep_after = m_package.cloud_start_time - std::fabs(gyro_offset) - 0.5;
+            while (m_state_data.raw_gyro_buffer.size() > 2 && m_state_data.raw_gyro_buffer.front().first < keep_after)
+                m_state_data.raw_gyro_buffer.pop_front();
         }
         m_state_data.lidar_buffer.pop_front();
         m_state_data.lidar_pushed = false;

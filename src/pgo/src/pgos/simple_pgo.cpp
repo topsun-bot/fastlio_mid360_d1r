@@ -172,38 +172,60 @@ ViewGateResult SimplePGO::evaluateViewCandidate(int target_idx) const
     result.axis_angle_deg = std::acos(std::clamp(forward_source.dot(forward_target), -1., 1.)) * 180. / M_PI;
     const double max_az = m_config.view_horizontal_fov_deg * M_PI / 360.;
     const double max_el = m_config.view_vertical_fov_deg * M_PI / 360.;
-    for (const auto &point : *source.body_cloud)
-    {
-        const V3D body(point.x, point.y, point.z);
-        if (!body.allFinite())
+    auto computeOverlapFraction = [&](const V3D &source_origin) -> double {
+        size_t finite_pts = 0;
+        size_t inside_pts = 0;
+        for (const auto &point : *source.body_cloud)
         {
-            result.reason = "nonfinite_source_point";
-            return result;
-        }
-        ++result.finite_source_points;
-        const V3D world = source.r_global * body + source.t_global;
-        for (int j = result.first; j <= result.last; ++j)
-        {
-            const auto &historical = m_key_poses[j];
-            const V3D lidar = m_config.view_r_il.transpose() * (historical.r_global.transpose() * (world - historical.t_global) - m_config.view_t_il);
-            const double range = lidar.norm();
-            if (range < m_config.view_min_range_m || range > m_config.view_max_range_m)
-                continue;
-            if (std::abs(std::atan2(lidar.y(), lidar.x())) <= max_az &&
-                std::abs(std::atan2(lidar.z(), std::hypot(lidar.x(), lidar.y()))) <= max_el)
+            const V3D body(point.x, point.y, point.z);
+            if (!body.allFinite())
+                return -1.0;
+            ++finite_pts;
+            const V3D world = source.r_global * body + source_origin;
+            for (int j = result.first; j <= result.last; ++j)
             {
-                ++result.inside_points;
-                break;
+                const auto &historical = m_key_poses[j];
+                const V3D lidar = m_config.view_r_il.transpose() * (historical.r_global.transpose() * (world - historical.t_global) - m_config.view_t_il);
+                const double range = lidar.norm();
+                if (range < m_config.view_min_range_m || range > m_config.view_max_range_m)
+                    continue;
+                if (std::abs(std::atan2(lidar.y(), lidar.x())) <= max_az &&
+                    std::abs(std::atan2(lidar.z(), std::hypot(lidar.x(), lidar.y()))) <= max_el)
+                {
+                    ++inside_pts;
+                    break;
+                }
             }
         }
+        result.finite_source_points = finite_pts;
+        result.inside_points = inside_pts;
+        return finite_pts ? (double(inside_pts) / finite_pts) : -2.0;
+    };
+
+    const double frac_raw = computeOverlapFraction(source.t_global);
+    if (frac_raw == -1.0)
+    {
+        result.reason = "nonfinite_source_point";
+        return result;
     }
-    if (!result.finite_source_points)
+    if (frac_raw < 0.0)
     {
         result.reason = "no_finite_source_points";
         return result;
     }
-    result.fraction = double(result.inside_points) / result.finite_source_points;
+    result.fraction = frac_raw;
     const bool direction_ok = result.axis_angle_deg <= m_config.loop_view_max_axis_angle_deg;
+    // When coarse XY fallback is enabled, also test frustum overlap with pure translational drift
+    // removed (aligned at central.t_global) for same-heading revisits (<= 45 deg) so revisits
+    // drifted behind the target origin inside small rooms are not falsely culled before coarse-seed
+    // GICP, while preventing perpendicular/grazing doorway views from bypassing the view gate.
+    const bool centered_dir_ok = result.axis_angle_deg <= std::min(m_config.loop_view_max_axis_angle_deg, 45.0);
+    if (m_config.loop_coarse_seed_enabled && centered_dir_ok && result.fraction < m_config.loop_view_min_fraction)
+    {
+        const double frac_centered = computeOverlapFraction(central.t_global);
+        if (frac_centered > result.fraction)
+            result.fraction = frac_centered;
+    }
     const bool fraction_ok = result.fraction >= m_config.loop_view_min_fraction;
     result.pass = direction_ok && fraction_ok;
     result.reason = result.pass ? "pass" : (!direction_ok && !fraction_ok ? "direction_and_fraction" : (!direction_ok ? "direction" : "fraction"));

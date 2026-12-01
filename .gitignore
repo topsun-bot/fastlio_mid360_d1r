@@ -16,8 +16,13 @@ example_output/
 *.jsonl
 ros_logs/
 
-# Local AI agent skills / tooling
+# Local AI agent skills / rules / prompts (never upload)
 .agents/
+.agent/
+AGENTS.md
+AGENT.md
+GEMINI.md
+CLAUDE.md
 
 # Python and editor cache
 __pycache__/

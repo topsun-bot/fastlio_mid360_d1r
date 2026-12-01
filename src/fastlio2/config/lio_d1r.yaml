@@ -31,8 +31,10 @@ ieskf_max_iter: 4
 gravity_align: true
 esti_il: false
 
-# D1-R axis mounting correction: 180 degrees around X.
-r_il: [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0]
+# D1-R calibrated rotation extrinsic: nominal diag(1,-1,-1) * exp((-1.33, -0.01, +1.64) deg).
+# 注：由当前实机 4 组独立 bag 离线无标定板标定得到，仅反映本台实机 PCB/光学模组装配公差；
+# 更换其他 D1-R 设备时请重新标定，或先恢复名义阵 [1, 0, 0, 0, -1, 0, 0, 0, -1]（并与下方 gyro 偏移同步核验）。
+r_il: [0.999590381627, -0.028614895469, -0.000506671580, -0.028618946422, -0.999321008471, -0.023205127333, 0.000157684739, 0.023210122493, -0.999730596386]
 t_il: [0.0, 0.0, 0.0]
 lidar_cov_inv: 1000.0
 
@@ -45,6 +47,9 @@ degen_min_scale: 0.10
 
 # Seyond driver publishes SI linear acceleration (m/s^2).
 imu_acc_scale: 1.0
+# 实机测试得到当前 D1-R 的 gyro 相对 accel/lidar 延后约 5ms（+0.005s，仅补偿陀螺仪，不移动加速度计时间戳）；
+# 该值基于本台实机测试结果，不一定符合所有 D1-R 硬件批次或固件版本，更换新硬件时请重新核验（设为 0.0 关闭补偿）。
+imu_gyro_time_offset: 0.005
 
 # 42-bin Fibonacci normal-equalized observation sampling (all / normal).
 sample_mode: normal
