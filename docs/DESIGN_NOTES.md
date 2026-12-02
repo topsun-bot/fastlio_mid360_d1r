@@ -6,10 +6,10 @@
 
 ## 1. 配置文件映射关系
 
-| 启动参数 | 前端配置（`fastlio2`） | 后端配置（`pgo`） | 默认话题与消息类型 |
-| :--- | :--- | :--- | :--- |
-| `sensor:=d1r`（默认） | `src/fastlio2/config/lio_d1r.yaml` | `src/pgo/config/pgo_d1r.yaml` | `/iv_points`（`PointCloud2`）+ `/iv_imu` |
-| `sensor:=mid360` | `src/fastlio2/config/lio_mid360.yaml` | `src/pgo/config/pgo_mid360.yaml` | `/livox/lidar`（`CustomMsg`）+ `/livox/imu` |
+| 启动参数 | 驱动配置（`sensor.launch.py`） | 前端配置（`fastlio2`） | 后端配置（`pgo`） | 定位配置（`localizer`） | 默认话题与消息类型 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `sensor:=d1r`（默认） | `src/pgo/config/seyond_d1r.yaml`（`seyond_node`） | `src/fastlio2/config/lio_d1r.yaml` | `src/pgo/config/pgo_d1r.yaml` | `src/localizer/config/localizer_d1r.yaml` | `/iv_points`（`PointCloud2`）+ `/iv_imu` |
+| `sensor:=mid360` | `livox_ros_driver2` `MID360_config.json`（`livox_ros_driver2_node`） | `src/fastlio2/config/lio_mid360.yaml` | `src/pgo/config/pgo_mid360.yaml` | `src/localizer/config/localizer_mid360.yaml` | `/livox/lidar`（`CustomMsg`）+ `/livox/imu` |
 
 ---
 

@@ -1,0 +1,47 @@
+# Seyond Hummingbird D1-R ROS 2 driver configuration (used by `ros2 launch pgo sensor.launch.py sensor:=d1r`).
+# Prerequisite on host/Orin: Ethernet interface configured on 172.168.1.x/24 and PTP master (ptp4l) active.
+common:
+  log_level: info                                     # Log level: info, warn, error
+  fusion_enable: false                                # Multi-lidar fusion enable
+  fusion_topic: /iv_points_fusion                     # Multi-lidar fusion topic
+lidars:
+  - lidar:
+      replay_rosbag: false                            # Replay rosbag
+      packet_mode: false                              # false: direct PointCloud2 (/iv_points)
+      aggregate_num: 20                               # Aggregate number
+
+      frame_id: d1r_lidar                             # Frame id
+      packet_topic: /iv_packets                       # Packet topic
+      frame_topic: /iv_points                         # Frame topic (subscribed by lio_d1r.yaml)
+
+      lidar_name: seyond                              # Lidar name
+      lidar_ip: 172.168.1.10                          # Lidar IP
+      port: 8010                                      # Lidar port
+      udp_port: 8010                                  # UDP port (< 0 uses TCP)
+      reflectance_mode: true                          # Reflectance mode
+      multiple_return: 1                              # Multiple return
+      enable_falcon_ring: false                       # Enable falcon ring_id calculation
+      enable_imu_msg: true                            # Publish built-in IMU (/iv_imu)
+
+      continue_live: false                            # Continue live
+
+      inno_pc_file: ''                                # Inno pc file
+      pcap_file: ''                                   # Pcap file
+      hv_table_file: ''                               # HV table file
+      packet_rate: 10000                              # Packet rate
+      file_rewind: 0                                  # File rewind
+
+      max_range: 2000.0                               # Max range (m)
+      min_range: 0.1                                  # Min range (m)
+      name_value_pairs: ''                            # Extra string config
+      coordinate_mode: 3                              # 3: FLU (forward/left/up), matches lio_d1r.yaml r_il
+
+      transform_enable: false                         # Transform enable
+      x: 0.0                                          # X (m)
+      y: 0.0                                          # Y (m)
+      z: 0.0                                          # Z (m)
+      pitch: 0.0                                      # Pitch (rad)
+      yaw: 0.0                                        # Yaw (rad)
+      roll: 0.0                                       # Roll (rad)
+
+      transform_matrix: ''                            # Transformation matrix string

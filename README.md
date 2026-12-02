@@ -49,10 +49,11 @@ fastlio_mid360_d1r/
     └── pgo/
         ├── config/
         │   ├── pgo_d1r.yaml
-        │   └── pgo_mid360.yaml
+        │   ├── pgo_mid360.yaml
+        │   └── seyond_d1r.yaml  # Seyond D1-R ROS 2 驱动默认配置
         ├── launch/
         │   ├── mapping.launch.py
-        │   └── sensor.launch.py
+        │   └── sensor.launch.py # 统一驱动入口（sensor:=d1r | mid360）
         ├── rviz/pgo.rviz
         ├── scripts/             # 自动存图与录包辅助节点
         └── src/
@@ -65,7 +66,8 @@ fastlio_mid360_d1r/
 - C++17、PCL、Eigen3、yaml-cpp、OpenMP
 - Sophus（`>= 1.22`）
 - GTSAM（`>= 4.2`）
-- `livox_ros_driver2`（可选：编译时自动检测；若未安装，仍可编译并运行 `PointCloud2` 模式与 D1-R）
+- `livox_ros_driver2`（可选，MID-360 驱动及 `CustomMsg` 模式依赖；未安装时仍可编译运行 `PointCloud2` 与 D1-R）
+- `seyond`（可选，D1-R 实机驱动 `seyond_node` 运行时依赖；仅离线回放 bag 时无需安装）
 
 ### 编译步骤
 
@@ -84,7 +86,7 @@ source install/setup.bash
 
 ```bash
 # 终端 1：启动 MID-360 雷达驱动（若驱动已由系统服务拉起则跳过）
-ros2 launch pgo sensor.launch.py
+ros2 launch pgo sensor.launch.py sensor:=mid360
 
 # 终端 2：启动 MID-360 LIO + PGO 建图（可选开启 RViz、同步录包、限时自动存图）
 ros2 launch pgo mapping.launch.py sensor:=mid360
@@ -93,7 +95,13 @@ ros2 launch pgo mapping.launch.py sensor:=mid360 rviz:=true record_bag:=true max
 
 ### 2. Seyond D1-R 建图
 
+> D1-R 实机运行前请先确保雷达网口已附加 `172.168.1.x/24` 地址并启动 PTP 主时钟（`ptp4l`）锁定时间。
+
 ```bash
+# 终端 1：启动 D1-R 雷达驱动（默认加载 pgo/config/seyond_d1r.yaml，可用 d1r_config:=... 覆盖）
+ros2 launch pgo sensor.launch.py sensor:=d1r
+
+# 终端 2：启动 D1-R LIO + PGO 建图
 ros2 launch pgo mapping.launch.py sensor:=d1r
 ros2 launch pgo mapping.launch.py sensor:=d1r rviz:=true
 ```
